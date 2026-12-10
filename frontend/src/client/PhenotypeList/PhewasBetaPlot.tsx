@@ -39,6 +39,12 @@ interface Props {
   labeledPhenoIds?: Set<string>
   labelOverrides?: Record<string, { x: number; y: number }>
   onLabelDragEnd?: (id: string, x: number, y: number) => void
+  /** Draw matching points last, larger and outlined; fade the rest (if any match). */
+  emphasizePoint?: (d: Analysis) => boolean
+  /** Draw matching points as hollow, dashed markers (e.g. QC-flagged phenotypes). */
+  lowQualityPoint?: (d: Analysis) => boolean
+  /** Extra hover-tooltip text for a point. */
+  pointNote?: (d: Analysis) => string | null
 }
 
 const PlotWrapper = styled.div`
@@ -68,6 +74,9 @@ const PhewasBetaPlot = ({
   labeledPhenoIds,
   labelOverrides,
   onLabelDragEnd,
+  emphasizePoint,
+  lowQualityPoint,
+  pointNote,
 }: Props) => {
   const theme = useTheme() as any;
   const width = size.width || 1100
@@ -231,8 +240,15 @@ const PhewasBetaPlot = ({
     // Fade alpha adapts to point count: more points → more aggressive fading
     const fadeAlpha = Math.max(0.3, Math.min(0.8, 0.8 - (points.length - 50) * (0.5 / 1950)))
 
-    for (let i = 0; i < points.length; i += 1) {
-      const point = points[i]
+    // Two-stage variant PheWAS: emphasized points drawn last, larger and outlined.
+    const isEmphasized = (d: Analysis) => Boolean(emphasizePoint && emphasizePoint(d))
+    const emphasisActive = Boolean(emphasizePoint) && points.some((p) => isEmphasized(p.data))
+    const drawOrder = emphasisActive
+      ? [...points.filter((p) => !isEmphasized(p.data)), ...points.filter((p) => isEmphasized(p.data))]
+      : points
+
+    for (let i = 0; i < drawOrder.length; i += 1) {
+      const point = drawOrder[i]
 
       if (selectedPhenotype) {
         ctx.beginPath()
@@ -252,13 +268,31 @@ const PhewasBetaPlot = ({
 
       const hasSelection = !!(activeAnalyses && activeAnalyses.length > 0 && (phewasType !== 'topHit' || activeGene))
 
-      ctx.globalAlpha = (hasSelection && !isSelected) ? fadeAlpha : 1.0;
+      const emphasized = emphasisActive && isEmphasized(point.data)
+      const baseAlpha = (hasSelection && !isSelected) ? fadeAlpha : 1.0
+      const alpha = emphasisActive && !emphasized ? Math.min(baseAlpha, 0.5) : baseAlpha
+      const radius = emphasized ? pointRadius + 1.5 : pointRadius
+      const lowQuality = Boolean(lowQualityPoint && lowQualityPoint(point.data))
+      const color = pointColor(point.data)
 
+      ctx.globalAlpha = alpha
       ctx.beginPath()
-
-      ctx.arc(point.x, point.y, pointRadius, 0, 2 * Math.PI, false)
-      ctx.fillStyle = pointColor(point.data)
-      ctx.fill()
+      ctx.arc(point.x, point.y, radius, 0, 2 * Math.PI, false)
+      if (lowQuality) {
+        // QC-flagged phenotype: hollow dashed marker
+        ctx.globalAlpha = alpha * 0.25
+        ctx.fillStyle = color
+        ctx.fill()
+        ctx.globalAlpha = alpha
+        ctx.setLineDash([2, 1.5])
+        ctx.strokeStyle = color
+        ctx.lineWidth = 1.25
+        ctx.stroke()
+        ctx.setLineDash([])
+      } else {
+        ctx.fillStyle = color
+        ctx.fill()
+      }
 
       if (isSelected) {
         ctx.beginPath()
@@ -266,9 +300,15 @@ const PhewasBetaPlot = ({
         ctx.strokeStyle = '#c62828' // Red highlight
         ctx.lineWidth = 1.5
         ctx.stroke()
-      } else if (showStroke) {
+      } else if (emphasized) {
         ctx.beginPath()
-        ctx.arc(point.x, point.y, pointRadius, 0, 2 * Math.PI, false)
+        ctx.arc(point.x, point.y, radius, 0, 2 * Math.PI, false)
+        ctx.strokeStyle = theme.text || '#000'
+        ctx.lineWidth = 0.75
+        ctx.stroke()
+      } else if (showStroke && !lowQuality) {
+        ctx.beginPath()
+        ctx.arc(point.x, point.y, radius, 0, 2 * Math.PI, false)
         ctx.strokeStyle = 'black'
         ctx.lineWidth = 0.1
         ctx.stroke()
@@ -295,7 +335,7 @@ const PhewasBetaPlot = ({
     // Labels are now handled by PhewasLabelsOverlay
 
     return canvas
-  }, [analyses, height, pointColor, width, xLabel, yLabel, thresholds, theme, phewasType, scale, categoryBands, points, margin, pointPadding, yScale, showStroke, pointRadius, activeAnalyses, activeGene, selectedPhenotype, limit, primaryAnalysisId])
+  }, [analyses, height, pointColor, width, xLabel, yLabel, thresholds, theme, phewasType, scale, categoryBands, points, margin, pointPadding, yScale, showStroke, pointRadius, activeAnalyses, activeGene, selectedPhenotype, limit, primaryAnalysisId, emphasizePoint, lowQualityPoint])
 
   const overlayPoints = useMemo(() => {
     return points.map(p => {
@@ -365,7 +405,8 @@ const PhewasBetaPlot = ({
         const { width: textWidth } = ctx.measureText(label)
 
         const categoryLabel = nearestPoint.data.category || 'Unknown'
-        const fullLabel = `${label} | ${categoryLabel}`
+        const note = pointNote ? pointNote(nearestPoint.data) : null
+        const fullLabel = `${label} | ${categoryLabel}${note ? ` | ${note}` : ''}`
         const { width: fullTextWidth } = ctx.measureText(fullLabel)
 
         const labelX = x < width / 2 ? nearestPoint.x : nearestPoint.x - fullTextWidth - 10

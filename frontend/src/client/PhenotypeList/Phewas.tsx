@@ -55,6 +55,7 @@ import {
   selectPhewasExportRows,
   shouldShowComparedOnly,
   updateTopHitDetailLabel,
+  VARIANT_ASSOCIATION_INCLUSION_PVALUE,
 } from './phewasDisplay'
 import { getPhewasTableLayoutPolicy, PhewasLayoutMode } from './phewasLayout'
 
@@ -209,7 +210,22 @@ type PhewasProps = {
   showPlotTypeControls?: boolean
   showAnalysisGroups?: boolean
   showBurdenTestControls?: boolean
+  /** Plot emphasis (e.g. significant rows once full variant results are merged). */
+  emphasizePoint?: (phenotype: any) => boolean
+  /** Plot marker for QC-flagged phenotypes. */
+  lowQualityPoint?: (phenotype: any) => boolean
+  /** Extra hover-tooltip text per point. */
+  pointNote?: (phenotype: any) => string | null
+  /** P-value plot threshold lines; variant PheWAS defaults to p < 5e-8. */
+  thresholds?: PhewasThreshold[]
 }
+
+type PhewasThreshold = { color: string; label: string; value: number }
+
+/** Variant associations are loaded/flagged at p < 5e-8 (not the gene 2.5e-6 line). */
+const VARIANT_PHEWAS_THRESHOLDS: PhewasThreshold[] = [
+  { color: '#c62828', label: '', value: VARIANT_ASSOCIATION_INCLUSION_PVALUE },
+]
 
 const Phewas = ({
   columns: originalColumns,
@@ -223,6 +239,10 @@ const Phewas = ({
   size,
   phewasType = 'gene', // "variant", "topHit", "gene", "locus"
   layoutMode = 'pane',
+  emphasizePoint,
+  lowQualityPoint,
+  pointNote,
+  thresholds = phewasType === 'variant' ? VARIANT_PHEWAS_THRESHOLDS : undefined,
 }: PhewasProps) => {
   const isGenePhewas = phewasType === 'gene' || phewasType === 'topHit'
   const [ancestryGroup, setAncestryGroup] = useRecoilState(ancestryGroupAtom)
@@ -240,6 +260,13 @@ const Phewas = ({
 
   const [pvalPlotSelectionBoundary, internalSetPvalPlotSelectionBoundary] = useState(undefined)
   const [betaPlotSelectionBoundary, internalSetBetaPlotSelectionBoundary] = useState(undefined)
+
+  // Brush boundaries are phenotype ids in the old plot order; drop them when the
+  // row set changes size (e.g. significant-only -> full variant PheWAS).
+  React.useEffect(() => {
+    internalSetPvalPlotSelectionBoundary(undefined)
+    internalSetBetaPlotSelectionBoundary(undefined)
+  }, [uniquePhenotypes.length])
 
   const [showPhewasControls, setShowPhewasControls] = useRecoilState(phewasOptsAtom)
   const [showMobilePhewasControls, setShowMobilePhewasControls] = useState(false)
@@ -435,7 +462,10 @@ const Phewas = ({
 
   const selected = analyses.length > 0 ? analyses : (analysisId ? [analysisId] : [])
 
-  const [pValueType, setPValueType] = useRecoilState(pValueTypeAtom)
+  const [globalPValueType, setPValueType] = useRecoilState(pValueTypeAtom)
+  // Variant rows only carry `pvalue`; a Burden/SKAT choice made on a gene page must
+  // not point the variant plot/sort at pvalue_burden/pvalue_skat (NaN points).
+  const pValueType = phewasType === 'variant' ? P_VALUE_SKAT_O : globalPValueType
 
   // Keep sort key in sync when the burden test type changes
   const pValueFieldNames = Object.values(pValueTypeToPValueKeyName) as string[]
@@ -754,7 +784,7 @@ const Phewas = ({
             setBurdenSet={setBurdenSet}
             selectedMaf={selectedMaf}
             setSelectedMaf={setSelectedMaf}
-            pValueType={pValueType}
+            pValueType={globalPValueType}
             setPValueType={setPValueType}
             plotType={plotType}
             setPlotType={setPlotType}
@@ -821,7 +851,7 @@ const Phewas = ({
               )}
             </div>
           </div>
-          <PlotContainer style={{ minHeight: totalPlotHeight }}>
+          <PlotContainer data-phewas-plot style={{ minHeight: totalPlotHeight }}>
             {showEffectEstimate && plotType === 'Both' && (
               <>
                 <PhewasPvaluePlot
@@ -842,6 +872,10 @@ const Phewas = ({
                   labelOverrides={pvalLabelOverrides}
                   onLabelDragEnd={handlePvalDragEnd}
                   useDirectionalShapes={showMetaBurdenDirection || (showEffectEstimate && useDirectionalShapes)}
+                  thresholds={thresholds}
+                  emphasizePoint={emphasizePoint}
+                  lowQualityPoint={lowQualityPoint}
+                  pointNote={pointNote}
                 />
                 <PhewasBetaPlot
                   analyses={displayPlotPhenotypes}
@@ -858,6 +892,9 @@ const Phewas = ({
                   labeledPhenoIds={labeledPhenoIds}
                   labelOverrides={betaLabelOverrides}
                   onLabelDragEnd={handleBetaDragEnd}
+                  emphasizePoint={emphasizePoint}
+                  lowQualityPoint={lowQualityPoint}
+                  pointNote={pointNote}
                 />
               </>
             )}
@@ -879,6 +916,10 @@ const Phewas = ({
                 labelOverrides={pvalLabelOverrides}
                 onLabelDragEnd={handlePvalDragEnd}
                 useDirectionalShapes={showMetaBurdenDirection || (showEffectEstimate && useDirectionalShapes)}
+                thresholds={thresholds}
+                emphasizePoint={emphasizePoint}
+                lowQualityPoint={lowQualityPoint}
+                pointNote={pointNote}
               />
             )}
             {showEffectEstimate && plotType === 'Beta' && (
@@ -896,6 +937,9 @@ const Phewas = ({
                 labeledPhenoIds={labeledPhenoIds}
                 labelOverrides={betaLabelOverrides}
                 onLabelDragEnd={handleBetaDragEnd}
+                emphasizePoint={emphasizePoint}
+                lowQualityPoint={lowQualityPoint}
+                pointNote={pointNote}
               />
             )}
           </PlotContainer>

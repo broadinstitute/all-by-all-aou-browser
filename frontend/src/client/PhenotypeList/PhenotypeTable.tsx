@@ -30,7 +30,9 @@ import { BurdenDirectionIndicator } from '../BurdenDirectionIndicator'
 import {
   getAssociationDetailsAriaLabel,
   getAssociationDetailsNavigation,
+  LOW_QUALITY_PHENOTYPE_LABEL,
 } from './phewasDisplay'
+import { isLowQualityPhenotype } from './variantPhewasMerge'
 
 const DescriptionContainer = styled.span`
   overflow: hidden;
@@ -38,6 +40,20 @@ const DescriptionContainer = styled.span`
   text-overflow: ellipsis;
   white-space: nowrap;
 `
+/** Subtle QC flag for phenotypes with hq_pheno=false (full variant PheWAS). */
+const LowQualityBadge = styled.abbr`
+  flex-shrink: 0;
+  margin-left: 4px;
+  padding: 0 3px;
+  border: 1px dashed currentColor;
+  border-radius: 3px;
+  color: var(--theme-text-muted, #666);
+  font-size: 10px;
+  line-height: 14px;
+  text-decoration: none;
+  cursor: help;
+`
+
 const NoPhenotypes = styled.div<{ $height: number }>`
   display: flex;
   justify-content: center;
@@ -151,6 +167,15 @@ const PhenotypeLinkRenderer = ({ row, highlightWords, markerColor }: any) => {
         <DescriptionContainer>
           <Highlighter searchWords={highlightWords} textToHighlight={row.description || ''} />
         </DescriptionContainer>
+        {isLowQualityPhenotype(row) && (
+          <LowQualityBadge
+            title={LOW_QUALITY_PHENOTYPE_LABEL}
+            aria-label={LOW_QUALITY_PHENOTYPE_LABEL}
+            data-low-quality-phenotype
+          >
+            QC
+          </LowQualityBadge>
+        )}
       </ContextMenuTrigger>
       {menu && (
         <UnifiedContextMenu

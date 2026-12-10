@@ -59,6 +59,12 @@ interface Props {
   labelOverrides?: Record<string, { x: number; y: number }>
   onLabelDragEnd?: (id: string, x: number, y: number) => void
   useDirectionalShapes?: boolean
+  /** Draw matching points last, larger and outlined; fade the rest (if any match). */
+  emphasizePoint?: (d: Analysis) => boolean
+  /** Draw matching points as hollow, dashed markers (e.g. QC-flagged phenotypes). */
+  lowQualityPoint?: (d: Analysis) => boolean
+  /** Extra hover-tooltip text for a point. */
+  pointNote?: (d: Analysis) => string | null
 }
 
 const PlotWrapper = styled.div`
@@ -91,6 +97,9 @@ const PhewasPvaluePlot = ({
   labelOverrides,
   onLabelDragEnd,
   useDirectionalShapes = false,
+  emphasizePoint,
+  lowQualityPoint,
+  pointNote,
 }: Props) => {
   const theme = useTheme() as any;
   const pValueKeyName = pValueTypeToPValueKeyName[pValueType]
@@ -299,8 +308,45 @@ const PhewasPvaluePlot = ({
     // Fade alpha adapts to point count: more points → more aggressive fading
     const fadeAlpha = Math.max(0.3, Math.min(0.8, 0.8 - (points.length - 50) * (0.5 / 1950)))
 
-    for (let i = 0; i < points.length; i += 1) {
-      const point = points[i]
+    // Two-stage variant PheWAS: emphasized (significant) points are drawn last,
+    // larger and outlined; the rest are faded. With no emphasized points, nothing fades.
+    const isEmphasized = (d: Analysis) => Boolean(emphasizePoint && emphasizePoint(d))
+    const emphasisActive = Boolean(emphasizePoint) && points.some((p) => isEmphasized(p.data))
+    const drawOrder = emphasisActive
+      ? [...points.filter((p) => !isEmphasized(p.data)), ...points.filter((p) => isEmphasized(p.data))]
+      : points
+
+    const tracePoint = (point: typeof points[number], radius: number) => {
+      ctx.beginPath()
+      if (useDirectionalShapes) {
+        const direction = directionForPlotPoint(point.data, phewasType);
+        const r = radius * 1.5; // Slightly larger visually to match circle area
+
+        if (direction === 'positive') {
+          // Upward triangle: positive burden direction
+          ctx.moveTo(point.x, point.y - r);
+          ctx.lineTo(point.x - r, point.y + r);
+          ctx.lineTo(point.x + r, point.y + r);
+        } else if (direction === 'negative') {
+          // Downward triangle: negative burden direction
+          ctx.moveTo(point.x - r, point.y - r);
+          ctx.lineTo(point.x + r, point.y - r);
+          ctx.lineTo(point.x, point.y + r);
+        } else if (direction === 'zero') {
+          // Square: explicit zero direction.
+          ctx.rect(point.x - radius, point.y - radius, radius * 2, radius * 2);
+        } else {
+          // Circle: direction unavailable.
+          ctx.arc(point.x, point.y, radius, 0, 2 * Math.PI, false);
+        }
+        ctx.closePath();
+      } else {
+        ctx.arc(point.x, point.y, radius, 0, 2 * Math.PI, false);
+      }
+    }
+
+    for (let i = 0; i < drawOrder.length; i += 1) {
+      const point = drawOrder[i]
 
       if (selectedPhenotype) {
         ctx.beginPath()
@@ -320,43 +366,30 @@ const PhewasPvaluePlot = ({
 
       const hasSelection = !!(activeAnalyses && activeAnalyses.length > 0 && (phewasType !== 'topHit' || activeGene))
 
-      ctx.globalAlpha = (hasSelection && !isSelected) ? fadeAlpha : 1.0;
+      const emphasized = emphasisActive && isEmphasized(point.data)
+      const baseAlpha = (hasSelection && !isSelected) ? fadeAlpha : 1.0
+      const alpha = emphasisActive && !emphasized ? Math.min(baseAlpha, 0.5) : baseAlpha
+      const radius = emphasized ? pointRadius + 1.5 : pointRadius
+      const lowQuality = Boolean(lowQualityPoint && lowQualityPoint(point.data))
+      const color = pointColor(point.data)
 
-      ctx.beginPath()
-
-      if (useDirectionalShapes) {
-        const direction = directionForPlotPoint(point.data, phewasType);
-        const r = pointRadius * 1.5; // Slightly larger visually to match circle area
-
-        if (direction === 'positive') {
-          // Upward triangle: positive burden direction
-          ctx.moveTo(point.x, point.y - r);
-          ctx.lineTo(point.x - r, point.y + r);
-          ctx.lineTo(point.x + r, point.y + r);
-        } else if (direction === 'negative') {
-          // Downward triangle: negative burden direction
-          ctx.moveTo(point.x - r, point.y - r);
-          ctx.lineTo(point.x + r, point.y - r);
-          ctx.lineTo(point.x, point.y + r);
-        } else if (direction === 'zero') {
-          // Square: explicit zero direction.
-          ctx.rect(
-            point.x - pointRadius,
-            point.y - pointRadius,
-            pointRadius * 2,
-            pointRadius * 2
-          );
-        } else {
-          // Circle: direction unavailable.
-          ctx.arc(point.x, point.y, pointRadius, 0, 2 * Math.PI, false);
-        }
-        ctx.closePath();
+      ctx.globalAlpha = alpha
+      tracePoint(point, radius)
+      if (lowQuality) {
+        // QC-flagged phenotype: hollow marker (shape, not color, carries the flag)
+        ctx.globalAlpha = alpha * 0.25
+        ctx.fillStyle = color
+        ctx.fill()
+        ctx.globalAlpha = alpha
+        ctx.setLineDash([2, 1.5])
+        ctx.strokeStyle = color
+        ctx.lineWidth = 1.25
+        ctx.stroke()
+        ctx.setLineDash([])
       } else {
-        ctx.arc(point.x, point.y, pointRadius, 0, 2 * Math.PI, false);
+        ctx.fillStyle = color
+        ctx.fill()
       }
-
-      ctx.fillStyle = pointColor(point.data)
-      ctx.fill()
 
       if (isSelected) {
         ctx.beginPath()
@@ -365,34 +398,13 @@ const PhewasPvaluePlot = ({
         ctx.strokeStyle = '#c62828' // Red highlight
         ctx.lineWidth = 1.5
         ctx.stroke()
-      } else if (showStroke) {
-        ctx.beginPath()
-        if (useDirectionalShapes) {
-          // Redraw the path for the stroke
-          const direction = directionForPlotPoint(point.data, phewasType);
-          const r = pointRadius * 1.5;
-          if (direction === 'positive') {
-            ctx.moveTo(point.x, point.y - r);
-            ctx.lineTo(point.x - r, point.y + r);
-            ctx.lineTo(point.x + r, point.y + r);
-          } else if (direction === 'negative') {
-            ctx.moveTo(point.x - r, point.y - r);
-            ctx.lineTo(point.x + r, point.y - r);
-            ctx.lineTo(point.x, point.y + r);
-          } else if (direction === 'zero') {
-            ctx.rect(
-              point.x - pointRadius,
-              point.y - pointRadius,
-              pointRadius * 2,
-              pointRadius * 2
-            );
-          } else {
-            ctx.arc(point.x, point.y, pointRadius, 0, 2 * Math.PI, false);
-          }
-          ctx.closePath();
-        } else {
-          ctx.arc(point.x, point.y, pointRadius, 0, 2 * Math.PI, false);
-        }
+      } else if (emphasized) {
+        tracePoint(point, radius)
+        ctx.strokeStyle = theme.text || '#000'
+        ctx.lineWidth = 0.75
+        ctx.stroke()
+      } else if (showStroke && !lowQuality) {
+        tracePoint(point, radius)
         ctx.strokeStyle = 'black'
         ctx.lineWidth = 0.1
         ctx.stroke()
@@ -432,7 +444,7 @@ const PhewasPvaluePlot = ({
     // Labels are now handled by PhewasLabelsOverlay
 
     return canvas
-  }, [analyses, height, pointColor, width, xLabel, yLabel, thresholds, theme, logLogEnabled, phewasType, scale, categoryBands, points, margin, pointPadding, yScaleLogLog, yScaleNormal, showStroke, pointRadius, activeAnalyses, activeGene, selectedPhenotype, primaryAnalysisId, useDirectionalShapes])
+  }, [analyses, height, pointColor, width, xLabel, yLabel, thresholds, theme, logLogEnabled, phewasType, scale, categoryBands, points, margin, pointPadding, yScaleLogLog, yScaleNormal, showStroke, pointRadius, activeAnalyses, activeGene, selectedPhenotype, primaryAnalysisId, useDirectionalShapes, emphasizePoint, lowQualityPoint])
 
   const overlayPoints = useMemo(() => {
     return points.map(p => {
@@ -512,7 +524,8 @@ const PhewasPvaluePlot = ({
         const directionLabel = direction
           ? ` | Burden direction: ${formatBurdenDirection(direction)}`
           : ''
-        const fullLabel = `${label} | ${categoryLabel}${directionLabel}`
+        const note = pointNote ? pointNote(nearestPoint.data) : null
+        const fullLabel = `${label} | ${categoryLabel}${directionLabel}${note ? ` | ${note}` : ''}`
         const { width: fullTextWidth } = ctx.measureText(fullLabel)
 
         const labelX = x < width / 2 ? nearestPoint.x : nearestPoint.x - fullTextWidth - 10
