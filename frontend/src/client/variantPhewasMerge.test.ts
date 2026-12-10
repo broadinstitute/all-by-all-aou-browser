@@ -67,10 +67,11 @@ test('4. a stronger full value replaces the significant row', () => {
 
 test('5. ties keep the significant row', () => {
   const result = mergeVariantPhewasRows(
-    [row('A', 1e-9, { tag: 'sig' })],
-    [row('A', 1e-9, { tag: 'full' })]
+    [row('A', 1e-9, { sequencing_type: 'exome', beta: 0.4 })],
+    [row('A', 1e-9, { sequencing_type: 'genome', beta: 0.3 })]
   )
-  assert.equal(result.rows[0].tag, 'sig')
+  assert.equal(result.rows[0].sequencing_type, 'exome')
+  assert.equal(result.rows[0].beta, 0.4)
   assert.equal(result.rows[0].source, 'significant')
 })
 
@@ -231,4 +232,59 @@ test('full results are META-only in v1 and hq_pheno=false is flagged', () => {
   assert.equal(isLowQualityPhenotype({ hq_pheno: false }), true)
   assert.equal(isLowQualityPhenotype({ hq_pheno: true }), false)
   assert.equal(isLowQualityPhenotype({}), false)
+})
+
+test('a kept significant row gains the full row QC flag and MT-only fields', () => {
+  const fastRow = row('A', 1e-9, { sequencing_type: 'exome', ancestry: 'meta', beta: 0.4 }) as any
+  const fullRow = row('A', 1e-9, {
+    sequencing_type: 'genome',
+    ancestry: 'meta',
+    beta: 0.39,
+    se: 0.05,
+    af: 0.01,
+    hq_pheno: false,
+    neg_log10_p: 9,
+  }) as any
+  Object.assign(fullRow, { n: 400000, n_pops: 6, af_cases: 0.02, af_controls: 0.01, q: 1.2, pvalue_het: 0.3, hq_exp_ac: true })
+
+  const tie = mergeVariantPhewasRows<any>([fastRow], [fullRow]).rows[0]
+  // winner fields untouched
+  assert.equal(tie.source, 'significant')
+  assert.equal(tie.pvalue, 1e-9)
+  assert.equal(tie.beta, 0.4)
+  assert.equal(tie.sequencing_type, 'exome')
+  assert.equal(tie.se, undefined)
+  // extras from the full row
+  assert.equal(tie.hq_pheno, false)
+  assert.equal(isLowQualityPhenotype(tie), true)
+  assert.equal(tie.n, 400000)
+  assert.equal(tie.n_pops, 6)
+  assert.equal(tie.af_cases, 0.02)
+  assert.equal(tie.af_controls, 0.01)
+  assert.equal(tie.q, 1.2)
+  assert.equal(tie.pvalue_het, 0.3)
+  assert.equal(tie.hq_exp_ac, true)
+  assert.equal(tie.neg_log10_p, 9)
+
+  // weaker full row: extras overlay, but its neg_log10_p does not describe the kept p
+  const weaker = mergeVariantPhewasRows<any>(
+    [row('A', 1e-10)],
+    [row('A', 0.02, { hq_pheno: false, neg_log10_p: 1.7 })]
+  ).rows[0]
+  assert.equal(weaker.pvalue, 1e-10)
+  assert.equal(weaker.hq_pheno, false)
+  assert.equal(weaker.neg_log10_p, undefined)
+
+  // the strongest of duplicate full rows supplies the extras
+  const dup = mergeVariantPhewasRows<any>(
+    [row('A', 1e-12)],
+    [row('A', 0.5, { hq_pheno: true }), row('A', 1e-8, { hq_pheno: false })]
+  ).rows[0]
+  assert.equal(dup.hq_pheno, false)
+})
+
+test('without a full row a significant row is unchanged', () => {
+  const r = mergeVariantPhewasRows<any>([row('A', 1e-9)], [row('B', 0.1, { hq_pheno: false })])
+    .rows.find((x: any) => x.phenotype === 'A')
+  assert.equal(r.hq_pheno, undefined)
 })

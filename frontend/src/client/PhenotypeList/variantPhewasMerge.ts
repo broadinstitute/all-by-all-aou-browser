@@ -47,6 +47,40 @@ export const pvalueRank = (p: number | null | undefined): number =>
 
 const compareKeys = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0)
 
+/** Fields decided by the merge winner; never taken from the losing full row. */
+const WINNER_FIELDS = new Set([
+  'variant_id',
+  'locus',
+  'ref',
+  'alt',
+  'pvalue',
+  'beta',
+  'se',
+  'af',
+  'phenotype',
+  'analysis_id',
+  'ancestry',
+  'sequencing_type',
+  'neg_log10_p',
+  'isSignificant',
+  'source',
+])
+
+/**
+ * Copy the full row's extra fields (hq_pheno, n, n_pops, af_cases, ...) onto a kept
+ * significant row. neg_log10_p is copied only when both rows carry the same p.
+ */
+function overlayFullRowExtras<R extends VariantPhewasApiRow>(kept: R, fullRow: R): R {
+  const out = { ...kept } as Record<string, unknown>
+  Object.entries(fullRow).forEach(([field, value]) => {
+    if (value !== undefined && !WINNER_FIELDS.has(field)) out[field] = value
+  })
+  if (fullRow.neg_log10_p != null && fullRow.pvalue === kept.pvalue) {
+    out.neg_log10_p = fullRow.neg_log10_p
+  }
+  return out as R
+}
+
 /**
  * Merge significant rows with the full row for the same variant.
  * Per phenotype the strictly stronger p-value wins; ties keep the significant row.
@@ -57,6 +91,9 @@ export function mergeVariantPhewasRows<R extends VariantPhewasApiRow>(
   threshold: number = VARIANT_ASSOCIATION_INCLUSION_PVALUE
 ): MergeVariantPhewasResult<R> {
   const byKey = new Map<string, { row: R; source: PhewasRowSource }>()
+  // Strongest full row per key, kept even when a significant row wins, so its
+  // MT-only fields (hq_pheno, n, af_cases, ...) are not lost.
+  const fullByKey = new Map<string, R>()
 
   const insert = (row: R, source: PhewasRowSource) => {
     const key = phewasRowKey(row)
@@ -68,17 +105,28 @@ export function mergeVariantPhewasRows<R extends VariantPhewasApiRow>(
   }
 
   significant.forEach((row) => insert(row, 'significant'))
-  if (full) full.forEach((row) => insert(row, 'full'))
+  if (full) {
+    full.forEach((row) => {
+      insert(row, 'full')
+      const key = phewasRowKey(row)
+      if (!key) return
+      const best = fullByKey.get(key)
+      if (!best || pvalueRank(row.pvalue) < pvalueRank(best.pvalue)) fullByKey.set(key, row)
+    })
+  }
 
-  const keyed = Array.from(byKey.entries()).map(([key, { row, source }]) => ({
-    key,
-    rank: pvalueRank(row.pvalue),
-    row: {
-      ...row,
-      isSignificant: pvalueRank(row.pvalue) < threshold,
-      source,
-    } as MergedPhewasRow<R>,
-  }))
+  const keyed = Array.from(byKey.entries()).map(([key, { row, source }]) => {
+    const fullRow = source === 'significant' ? fullByKey.get(key) : undefined
+    return {
+      key,
+      rank: pvalueRank(row.pvalue),
+      row: {
+        ...(fullRow ? overlayFullRowExtras(row, fullRow) : row),
+        isSignificant: pvalueRank(row.pvalue) < threshold,
+        source,
+      } as MergedPhewasRow<R>,
+    }
+  })
 
   keyed.sort((a, b) => (a.rank === b.rank ? compareKeys(a.key, b.key) : a.rank < b.rank ? -1 : 1))
 
