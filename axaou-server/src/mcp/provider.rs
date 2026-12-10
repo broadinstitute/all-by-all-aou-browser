@@ -108,10 +108,31 @@ fn annotation_to_variant_details(row: &VariantAnnotationExtendedRow) -> mcp::Var
 
 fn gene_model_to_summary(row: GeneModelRow) -> mcp::GeneSummary {
     let constraint = row.gnomad_pli.map(|_| mcp::GeneConstraint {
-        pli: row.gnomad_pli,
-        loeuf: row.gnomad_oe_lof_upper,
+        exp_lof: row.gnomad_exp_lof,
+        exp_mis: row.gnomad_exp_mis,
+        exp_syn: row.gnomad_exp_syn,
+        obs_lof: row.gnomad_obs_lof,
+        obs_mis: row.gnomad_obs_mis,
+        obs_syn: row.gnomad_obs_syn,
+        oe_lof: row.gnomad_oe_lof,
+        oe_lof_lower: row.gnomad_oe_lof_lower,
+        oe_lof_upper: row.gnomad_oe_lof_upper,
+        oe_mis: row.gnomad_oe_mis,
+        oe_mis_lower: row.gnomad_oe_mis_lower,
+        oe_mis_upper: row.gnomad_oe_mis_upper,
+        oe_syn: row.gnomad_oe_syn,
+        oe_syn_lower: row.gnomad_oe_syn_lower,
+        oe_syn_upper: row.gnomad_oe_syn_upper,
+        lof_z: row.gnomad_lof_z,
         mis_z: row.gnomad_mis_z,
         syn_z: row.gnomad_syn_z,
+        pli: row.gnomad_pli,
+        loeuf: row.gnomad_oe_lof_upper,
+        flags: if row.gnomad_flags.is_empty() {
+            None
+        } else {
+            Some(row.gnomad_flags.clone())
+        },
     });
 
     mcp::GeneSummary {
