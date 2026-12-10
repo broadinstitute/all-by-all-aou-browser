@@ -20,9 +20,17 @@ export interface FullPhewasError {
   isTimeout: boolean
 }
 
+/**
+ * One immutable snapshot per state change (new object each time), so subscribers
+ * can compare by identity. The cache entry is the single source of truth shared
+ * by every hook instance on the same key.
+ */
 export type FullPhewasEntry<R> =
   | { status: 'loading'; promise: Promise<FullPhewasPayload<R>> }
   | { status: 'success'; promise: Promise<FullPhewasPayload<R>>; data: FullPhewasPayload<R> }
+  | { status: 'error'; promise: Promise<FullPhewasPayload<R>>; error: unknown }
+
+export type FullPhewasListener = () => void
 
 /** Raw response body, plus optional response headers, as returned by the fetcher. */
 export type FullPhewasFetcher = (url: string) => Promise<unknown>
@@ -95,6 +103,7 @@ const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(r
 
 export class FullPhewasCache<R> {
   private readonly entries = new Map<string, FullPhewasEntry<R>>()
+  private readonly listeners = new Map<string, Set<FullPhewasListener>>()
 
   constructor(
     private readonly fetcher: FullPhewasFetcher,
@@ -124,39 +133,88 @@ export class FullPhewasCache<R> {
     return this.entries.size
   }
 
+  /** Listen for state changes on `key` (loading/success/error). Returns unsubscribe. */
+  subscribe(key: string, listener: FullPhewasListener): () => void {
+    let set = this.listeners.get(key)
+    if (!set) {
+      set = new Set()
+      this.listeners.set(key, set)
+    }
+    set.add(listener)
+    return () => {
+      const current = this.listeners.get(key)
+      if (!current) return
+      current.delete(listener)
+      if (current.size === 0) this.listeners.delete(key)
+    }
+  }
+
   invalidate(key: string): void {
-    this.entries.delete(key)
+    if (this.entries.delete(key)) this.notify(key)
   }
 
   clear(): void {
+    const keys = this.keys()
     this.entries.clear()
+    keys.forEach((key) => this.notify(key))
   }
 
   /**
-   * Return the cached/in-flight promise for `key`, or start one. Concurrent callers
-   * share a single request. Failures are evicted so the next call refetches.
+   * Make sure `key` has data or a request in flight. Loading/success entries are
+   * reused (one shared request); a failed entry is refetched (a new visit retries).
    */
-  load(key: string, url: string): Promise<FullPhewasPayload<R>> {
+  ensure(key: string, url: string): FullPhewasEntry<R> {
     const existing = this.peek(key)
-    if (existing) return existing.promise
+    if (existing && existing.status !== 'error') return existing
+    return this.start(key, url)
+  }
 
-    const promise = this.fetchWithRetry(url).then(
-      (data) => {
-        const current = this.entries.get(key)
-        if (current && current.promise === promise) {
-          this.entries.set(key, { status: 'success', promise, data })
-        }
-        return data
-      },
-      (err) => {
-        const current = this.entries.get(key)
-        if (current && current.promise === promise) this.entries.delete(key)
-        throw err
-      }
+  /** Promise form of ensure(); rejects with the raw error on failure. */
+  load(key: string, url: string): Promise<FullPhewasPayload<R>> {
+    return this.ensure(key, url).promise
+  }
+
+  /**
+   * Explicit retry from any subscriber: refetch unless a request is already in
+   * flight. Every subscriber of `key` is notified of the new loading/result state.
+   */
+  retry(key: string, url: string): FullPhewasEntry<R> {
+    const existing = this.peek(key)
+    if (existing && existing.status === 'loading') return existing
+    return this.start(key, url)
+  }
+
+  private start(key: string, url: string): FullPhewasEntry<R> {
+    const promise = this.fetchWithRetry(url)
+    const entry: FullPhewasEntry<R> = { status: 'loading', promise }
+    this.entries.delete(key)
+    this.entries.set(key, entry)
+    this.evict(key)
+    this.notify(key)
+
+    promise.then(
+      (data) => this.settle(key, promise, { status: 'success', promise, data }),
+      (error) => this.settle(key, promise, { status: 'error', promise, error })
     )
-    this.entries.set(key, { status: 'loading', promise })
-    this.evict()
-    return promise
+    return entry
+  }
+
+  /** Apply a result only if it belongs to the request that is still current for `key`. */
+  private settle(
+    key: string,
+    promise: Promise<FullPhewasPayload<R>>,
+    next: FullPhewasEntry<R>
+  ): void {
+    const current = this.entries.get(key)
+    if (!current || current.promise !== promise) return
+    this.entries.set(key, next)
+    this.notify(key)
+  }
+
+  private notify(key: string): void {
+    const set = this.listeners.get(key)
+    if (!set) return
+    Array.from(set).forEach((listener) => listener())
   }
 
   private async fetchWithRetry(url: string): Promise<FullPhewasPayload<R>> {
@@ -169,12 +227,16 @@ export class FullPhewasCache<R> {
     }
   }
 
-  private evict(): void {
-    while (this.entries.size > this.maxEntries) {
-      // Map iteration order is insertion order; peek() re-inserts on access (LRU).
-      const oldest = this.entries.keys().next().value
-      if (oldest === undefined) break
-      this.entries.delete(oldest)
+  /**
+   * Drop least-recently-used entries beyond the cap, never one that has subscribers
+   * or the one just started (the cache may briefly exceed the cap instead).
+   */
+  private evict(keep: string): void {
+    if (this.entries.size <= this.maxEntries) return
+    for (const key of Array.from(this.entries.keys())) {
+      if (this.entries.size <= this.maxEntries) break
+      if (key === keep || this.listeners.has(key)) continue
+      this.entries.delete(key)
     }
   }
 }

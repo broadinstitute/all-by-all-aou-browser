@@ -55,7 +55,9 @@ test('concurrent loads share one in-flight request', async () => {
   assert.equal(calls, 1)
 })
 
-test('failures are not cached, so the next load refetches', async () => {
+const flush = () => new Promise<void>((resolve) => setImmediate(resolve))
+
+test('a failure is shared as an error entry and the next load refetches', async () => {
   let calls = 0
   const cache = new FullPhewasCache(async () => {
     calls += 1
@@ -63,7 +65,8 @@ test('failures are not cached, so the next load refetches', async () => {
     return envelope([])
   }, 8, noSleep)
   await assert.rejects(cache.load('k', '/u'))
-  assert.equal(cache.has('k'), false)
+  await flush()
+  assert.equal(cache.peek('k')?.status, 'error')
   const ok = await cache.load('k', '/u')
   assert.equal(ok.rows.length, 0)
   assert.equal(calls, 2)
@@ -111,4 +114,70 @@ test('LRU evicts the least recently used entry beyond the cap', async () => {
   await cache.load('c', '/c')
   assert.deepEqual(cache.keys().sort(), ['a', 'c'])
   assert.equal(cache.size, 2)
+})
+
+test('subscribers on one key share loading, error and retry state', async () => {
+  let calls = 0
+  const cache = new FullPhewasCache(async () => {
+    calls += 1
+    if (calls === 1) throw httpError(400)
+    return envelope([{ phenotype: 'A', pvalue: 0.1 }])
+  }, 8, noSleep)
+  const seenA: string[] = []
+  const seenB: string[] = []
+  const unsubA = cache.subscribe('k', () => seenA.push(cache.peek('k')?.status ?? 'none'))
+  const unsubB = cache.subscribe('k', () => seenB.push(cache.peek('k')?.status ?? 'none'))
+
+  // instance A starts the request; B joins it (no second fetch)
+  cache.ensure('k', '/u')
+  cache.ensure('k', '/u')
+  await flush()
+  assert.equal(calls, 1)
+  assert.deepEqual(seenA, ['loading', 'error'])
+  assert.deepEqual(seenB, ['loading', 'error'])
+
+  // a retry from instance B updates A as well
+  cache.retry('k', '/u')
+  cache.retry('k', '/u') // no-op while in flight
+  await flush()
+  assert.equal(calls, 2)
+  assert.deepEqual(seenA, ['loading', 'error', 'loading', 'success'])
+  assert.deepEqual(seenB, seenA)
+
+  unsubA()
+  unsubB()
+  cache.retry('k', '/u')
+  await flush()
+  assert.equal(seenA.length, 4)
+})
+
+test('a stale request result never overwrites a newer retry', async () => {
+  const resolvers: Array<(v: unknown) => void> = []
+  const cache = new FullPhewasCache(
+    () => new Promise((resolve) => resolvers.push(resolve)),
+    8,
+    noSleep
+  )
+  cache.ensure('k', '/u')
+  cache.invalidate('k')
+  cache.ensure('k', '/u')
+  resolvers[1](envelope([{ phenotype: 'NEW', pvalue: 0.1 }]))
+  await flush()
+  resolvers[0](envelope([{ phenotype: 'OLD', pvalue: 0.1 }]))
+  await flush()
+  const entry = cache.peek('k')
+  assert.equal(entry?.status, 'success')
+  assert.equal(entry?.status === 'success' && (entry.data.rows[0] as any).phenotype, 'NEW')
+})
+
+test('LRU eviction skips entries that still have subscribers', async () => {
+  const cache = new FullPhewasCache(async () => envelope([]), 1, noSleep)
+  const unsub = cache.subscribe('a', () => {})
+  await cache.load('a', '/a')
+  await cache.load('b', '/b')
+  assert.equal(cache.has('a'), true)
+  assert.equal(cache.has('b'), true) // newest kept; cap briefly exceeded
+  unsub()
+  await cache.load('c', '/c')
+  assert.equal(cache.has('a'), false)
 })

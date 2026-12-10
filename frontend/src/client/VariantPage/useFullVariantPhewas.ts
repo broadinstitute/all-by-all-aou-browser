@@ -11,6 +11,7 @@ import {
 import {
   classifyFullPhewasError,
   FullPhewasCache,
+  FullPhewasEntry,
   FullPhewasError,
   FullPhewasPayload,
   fullPhewasRequestKey,
@@ -52,25 +53,27 @@ const fullPhewasCache = new FullPhewasCache<FullVariantPhewasRow>(async (url) =>
   return response.data
 })
 
+type CacheEntry = FullPhewasEntry<FullVariantPhewasRow>
+
 interface KeyedState {
   key: string | null
-  status: FullVariantPhewasStatus
-  payload: FullPhewasPayload<FullVariantPhewasRow> | null
-  error: FullPhewasError | null
+  /** Snapshot of the shared cache entry for `key` (undefined = not started). */
+  entry: CacheEntry | undefined
 }
 
-const stateFromCache = (key: string | null): KeyedState => {
-  if (!key) return { key, status: 'idle', payload: null, error: null }
-  const entry = fullPhewasCache.peek(key)
-  if (entry?.status === 'success') return { key, status: 'success', payload: entry.data, error: null }
-  return { key, status: 'loading', payload: null, error: null }
-}
+const stateFromCache = (key: string | null): KeyedState => ({
+  key,
+  entry: key ? fullPhewasCache.peek(key) : undefined,
+})
 
 /**
  * Load every phenotype's association for one variant (slow Hail MT path), separately
  * from the fast significant-only query so it never blocks first render.
- * State is keyed by request: a variant/ancestry/sequencing change resets to loading
- * and late responses for an old key are ignored.
+ *
+ * The module cache entry is the source of truth: every instance on the same key
+ * (VariantPhewas and the details pane) subscribes to it, so one request, one error
+ * and one retry are shared. A key change (variant/ancestry/sequencing) shows only
+ * that key's entry, so rows never cross variants.
  */
 export function useFullVariantPhewas(
   variantId: string | null | undefined,
@@ -83,55 +86,53 @@ export function useFullVariantPhewas(
     enabled && variantId && supported
       ? fullPhewasRequestKey(variantId, ancestryGroup, sequencingType)
       : null
+  const url =
+    key && variantId ? buildFullPhewasUrl(axaouDevUrl, variantId, ancestryGroup, sequencingType) : null
 
   const [state, setState] = useState<KeyedState>(() => stateFromCache(key))
-  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
-    if (!key || !variantId) return undefined
-    const cached = fullPhewasCache.peek(key)
-    if (cached?.status === 'success') {
-      setState({ key, status: 'success', payload: cached.data, error: null })
+    if (!key || !url) {
+      setState(stateFromCache(null))
       return undefined
     }
-
-    let cancelled = false
-    setState({ key, status: 'loading', payload: null, error: null })
-    fullPhewasCache
-      .load(key, buildFullPhewasUrl(axaouDevUrl, variantId, ancestryGroup, sequencingType))
-      .then(
-        (payload) => {
-          if (cancelled) return
-          // ~3,500 rows re-render the plot and table; keep hover/scroll responsive.
-          startTransition(() => {
-            setState({ key, status: 'success', payload, error: null })
-          })
-        },
-        (err) => {
-          if (cancelled) return
-          setState({ key, status: 'error', payload: null, error: classifyFullPhewasError(err) })
-        }
-      )
-    return () => {
-      cancelled = true
+    const sync = () => {
+      const next = stateFromCache(key)
+      if (next.entry?.status === 'success') {
+        // ~3,500 rows re-render the plot and table; keep hover/scroll responsive.
+        startTransition(() => setState(next))
+      } else {
+        setState(next)
+      }
     }
-    // variantId/ancestryGroup/sequencingType are encoded in key
-  }, [key, attempt])
+    const unsubscribe = fullPhewasCache.subscribe(key, sync)
+    fullPhewasCache.ensure(key, url) // notifies (and syncs) only if it starts a request
+    sync()
+    return unsubscribe
+  }, [key, url])
 
   const retry = useCallback(() => {
-    if (key) fullPhewasCache.invalidate(key)
-    setAttempt((n) => n + 1)
-  }, [key])
+    if (key && url) fullPhewasCache.retry(key, url)
+  }, [key, url])
 
   // Never expose a previous key's state, even for the render before the effect runs.
   const current = state.key === key ? state : stateFromCache(key)
+  const entry = current.entry
+  const status: FullVariantPhewasStatus = !key
+    ? 'idle'
+    : entry?.status === 'success'
+      ? 'success'
+      : entry?.status === 'error'
+        ? 'error'
+        : 'loading'
+  const error = entry?.status === 'error' ? classifyFullPhewasError(entry.error) : null
 
   return {
-    status: current.status,
-    rows: current.status === 'success' && current.payload ? current.payload.rows : null,
-    payload: current.status === 'success' ? current.payload : null,
-    error: current.error,
-    isTimeout: Boolean(current.error?.isTimeout),
+    status,
+    rows: entry?.status === 'success' ? entry.data.rows : null,
+    payload: entry?.status === 'success' ? entry.data : null,
+    error,
+    isTimeout: Boolean(error?.isTimeout),
     supported,
     retry,
   }
