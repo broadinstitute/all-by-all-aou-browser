@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { useRecoilValue, useSetRecoilState } from 'recoil';
+import { useRecoilValue, useRecoilValueLoadable, useSetRecoilState } from 'recoil';
 import styled from 'styled-components';
 import axios from 'axios';
 import { filteredAnalysesQuery, geneSymbolsQuery } from './queryStates';
@@ -211,7 +211,12 @@ export const NewSearchBar: React.FC<NewSearchBarProps> = ({ compactOnMobile = fa
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
   const [showModal, setShowModal] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState<number | null>(null);
-  const geneSymbols = useRecoilValue(geneSymbolsQuery);
+  // Loadable, not useRecoilValue: the gene list is slow on a cold server and
+  // suspending here would blank the whole page until it arrives. Gene matches
+  // simply appear once it has loaded.
+  const geneSymbolsLoadable = useRecoilValueLoadable(geneSymbolsQuery);
+  const geneSymbolsData =
+    geneSymbolsLoadable.state === 'hasValue' ? geneSymbolsLoadable.contents.data : undefined;
   const analysisMetadata = useRecoilValue(filteredAnalysesQuery);
   const setSelectedAnalyses = useSetRecoilState(selectedAnalyses);
   const { goToGene, goToPhenotype, goToVariant } = useAppNavigation();
@@ -261,7 +266,7 @@ export const NewSearchBar: React.FC<NewSearchBarProps> = ({ compactOnMobile = fa
         return;
       }
 
-      const geneResults = searchGeneSymbols(query, geneSymbols.data || []);
+      const geneResults = searchGeneSymbols(query, geneSymbolsData || []);
       const analysisResults = searchAnalysisMetadata(query, analysisMetadata || []);
       let varResults: SearchResult[] = [];
 
@@ -337,7 +342,7 @@ export const NewSearchBar: React.FC<NewSearchBarProps> = ({ compactOnMobile = fa
     return () => {
       active = false;
     };
-  }, [debouncedValue, geneSymbols.data, analysisMetadata]);
+  }, [debouncedValue, geneSymbolsData, analysisMetadata]);
 
   useEffect(() => {
     window.addEventListener('keydown', focusSearchBar);
