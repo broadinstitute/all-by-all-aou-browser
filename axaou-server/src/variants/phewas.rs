@@ -8,6 +8,7 @@ use crate::clickhouse::xpos::{parse_interval_to_xpos, parse_variant_id};
 use crate::error::AppError;
 use crate::models::VariantAssociationApi;
 use crate::response::{LookupResult, QueryTimer};
+use crate::variants::params::ClickhouseVariantFilter;
 use axum::{
     extract::{Path, Query, State},
     Json,
@@ -15,34 +16,56 @@ use axum::{
 use serde::Deserialize;
 use std::sync::Arc;
 
+/// Optional filters for the fast variant PheWAS (Decision 1).
+#[derive(Debug, Default, Deserialize)]
+pub struct PhewasVariantQuery {
+    /// Restrict to one ancestry (`afr|amr|eas|eur|mid|sas|meta`, case-insensitive).
+    /// Absent = all ancestries (current behaviour).
+    pub ancestry_group: Option<String>,
+    /// Restrict to `genome|genomes` or `exome|exomes`. `both|exomes_and_genomes` or
+    /// absent = no sequencing-type filter.
+    pub sequencing_type: Option<String>,
+}
+
 /// GET /api/variants/associations/phewas/:variant_id
 ///
 /// Returns all phenotypes where this variant is significant (fan-out query).
 /// This is the PheWAS endpoint for exploring variant associations across traits.
+///
+/// Without query params, rows are deduplicated by phenotype keeping the min p across
+/// all ancestries and sequencing types. With `ancestry_group` / `sequencing_type`,
+/// rows are first restricted to that ancestry / sequencing type, then deduplicated.
 pub async fn get_phewas_by_variant(
     State(state): State<Arc<AppState>>,
     Path(variant_id): Path<String>,
+    Query(params): Query<PhewasVariantQuery>,
 ) -> Result<Json<LookupResult<VariantAssociationApi>>, AppError> {
     let timer = QueryTimer::start();
     let (xpos, ref_allele, alt_allele) = parse_variant_id(&variant_id)?;
+    let filter = ClickhouseVariantFilter::from_params(
+        params.ancestry_group.as_deref(),
+        params.sequencing_type.as_deref(),
+    )?;
 
-    let query = r#"
+    let query = format!(
+        r#"
         SELECT phenotype, ancestry, sequencing_type, xpos, contig, position,
                `ref`, alt, pvalue, beta, se, af
         FROM significant_variants
-        WHERE xpos = ? AND `ref` = ? AND alt = ?
+        WHERE xpos = ? AND `ref` = ? AND alt = ?{}
         ORDER BY pvalue ASC
-    "#;
+    "#,
+        filter.sql()
+    );
 
-    // Deduplicate by phenotype client-side, keeping lowest pvalue
-
-
-    let rows = state
+    let q = state
         .clickhouse
-        .query(query)
+        .query(&query)
         .bind(xpos)
         .bind(&ref_allele)
-        .bind(&alt_allele)
+        .bind(&alt_allele);
+    let rows = filter
+        .bind(q)
         .fetch_all::<SignificantVariantRow>()
         .await
         .map_err(|e| AppError::DataTransformError(format!("ClickHouse query error: {}", e)))?;

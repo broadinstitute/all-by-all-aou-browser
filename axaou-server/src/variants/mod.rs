@@ -4,4 +4,5 @@
 
 pub mod annotations;
 pub mod associations;
+pub mod params;
 pub mod phewas;
