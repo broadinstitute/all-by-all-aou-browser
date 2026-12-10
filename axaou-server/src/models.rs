@@ -83,6 +83,7 @@ pub struct VariantAssociationFullApi {
     pub af_cases: Option<f64>,
     pub af_controls: Option<f64>,
     pub q: Option<f64>,
+    /// Linear p (converted from the MT scale like `pvalue`).
     pub pvalue_het: Option<f64>,
     /// `false` for phenotypes failing QC (kept, but flagged for the UI).
     pub hq_pheno: bool,

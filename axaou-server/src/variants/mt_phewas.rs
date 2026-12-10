@@ -477,7 +477,10 @@ pub fn entry_to_row(
         af_cases: finite(entry.af_cases),
         af_controls: finite(entry.af_controls),
         q: finite(entry.q),
-        pvalue_het: finite(entry.pvalue_het),
+        // Stored on the same scale as Pvalue (META: ln p_het == -Q/2 for 3 pops).
+        pvalue_het: finite(entry.pvalue_het)
+            .and_then(|raw| convert_pvalue(raw, scale))
+            .map(|(p, _)| p),
         hq_pheno: entry.hq_pheno.unwrap_or(true),
     })
 }
@@ -973,6 +976,18 @@ mod tests {
         let json = serde_json::to_value(&r).unwrap();
         assert!(json["beta"].is_null());
         assert_eq!(json["ref"], "G");
+    }
+
+    #[test]
+    fn pvalue_het_uses_dataset_scale() {
+        let mut e = entry("A", -1.0);
+        e.pvalue_het = Some(-1.6578882749171897);
+        let r = entry_to_row(&key(), &e, AncestryGroup::Meta, SeqType::Genome, PvalueScale::Ln, false).unwrap();
+        assert!((r.pvalue_het.unwrap() - 0.19054).abs() < 1e-4);
+        e.pvalue_het = Some(0.25);
+        e.pvalue_raw = 0.01;
+        let r = entry_to_row(&key(), &e, AncestryGroup::Eur, SeqType::Genome, PvalueScale::Linear, false).unwrap();
+        assert_eq!(r.pvalue_het, Some(0.25));
     }
 
     #[test]
