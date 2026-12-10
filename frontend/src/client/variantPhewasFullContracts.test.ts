@@ -87,9 +87,19 @@ test('QC-flagged phenotypes carry an accessible table marker', () => {
 })
 
 test('details pane fills the selected variant from the shared full result', () => {
-  assert.match(locusPageDataSource, /useFullVariantPhewas\(variantId, fullPhewasAncestry, sequencingType/)
+  assert.match(locusPageDataSource, /useFullVariantPhewas\(variantId, ancestryGroup, sequencingType, \{\s*enabled: needsFullPhewasRow,/)
   assert.match(locusPageDataSource, /findFullPhewasRow\(fullPhewas\.rows, analysisId\)/)
-  assert.match(locusPageDataSource, /withFullPhewasStats\(selected, selectedFullRow\)/)
+  assert.match(locusPageDataSource, /withFullPhewasStats\(variant, selectedFullRow\)/)
+})
+
+test('details pane only fetches /full once primary data settled and the variant lacks a p-value', () => {
+  assert.match(
+    locusPageDataSource,
+    /const needsFullPhewasRow = Boolean\(\s*variantId && analysisId && !anyPrimaryLoading\(\) && !selectedVariantHasPvalue\s*\)/
+  )
+  // decided on the un-enriched datasets, so filling the row cannot toggle the request off
+  assert.match(locusPageDataSource, /baseVariantDatasets\.some\(/)
+  assert.doesNotMatch(locusPageDataSource, /enabled: Boolean\(variantId && analysisId\)/)
   assert.match(locusPageLayoutSource, /selectedVariantAssociationLoading && \(/)
   assert.match(locusPageLayoutSource, /FULL_PHEWAS_ASSOCIATION_LOADING_MESSAGE/)
 })

@@ -243,15 +243,7 @@ export const LocusPageDataContainer = ({
   const analysisId = useRecoilValue(analysisIdAtom)
   const regionId = context.kind === 'locus' ? context.regionId : null
   const geneIdOrName = context.kind === 'gene' ? context.geneId : null
-  const fullPhewasAncestry = useRecoilValue(ancestryGroupAtom)
   const sequencingType = useRecoilValue(sequencingTypeAtom)
-
-  // Shares the module cache / in-flight request with VariantPhewas. Non-blocking:
-  // only used to fill the selected variant's p/beta/se/af below.
-  const fullPhewas = useFullVariantPhewas(variantId, fullPhewasAncestry, sequencingType, {
-    enabled: Boolean(variantId && analysisId),
-  })
-  const selectedFullRow = findFullPhewasRow(fullPhewas.rows, analysisId)
 
   if (!analysisId) {
     return null
@@ -373,7 +365,7 @@ export const LocusPageDataContainer = ({
     queries = [...queries, ...geneQueries]
   }
 
-  const { queryStates: allQueryState } = useQuery<Data>({
+  const { queryStates: allQueryState, anyLoading: anyPrimaryLoading } = useQuery<Data>({
     dbName: pouchDbName,
     queries,
     deps: [geneIdOrName, analysisId, selectedAnalysesList, regionId, variantId, ancestryGroup],
@@ -387,7 +379,7 @@ export const LocusPageDataContainer = ({
 
   const regionOverlay = queryStates.regionOverlay?.data as RegionOverlayResponse | undefined
 
-  const variantDatasets = useMemo(() => {
+  const baseVariantDatasets = useMemo(() => {
     // For large regions, build lightweight variant datasets from the overlay's
     // significant hits instead of fetching + processing the full variant set.
     let datasets: VariantDataset[]
@@ -465,24 +457,9 @@ export const LocusPageDataContainer = ({
         }
       }
 
-      if (selected) selected = withFullPhewasStats(selected, selectedFullRow)
-
       const alreadyPresent = datasets.some((dataset) =>
         Boolean(findVariantById(dataset.data, variantId))
       )
-      if (alreadyPresent && selectedFullRow) {
-        // Patch the existing entry only when it lacks a p-value.
-        datasets = datasets.map((dataset) => {
-          const present = findVariantById(dataset.data, variantId)
-          if (!present || (present as any).pvalue != null) return dataset
-          return {
-            ...dataset,
-            data: dataset.data.map((variant) =>
-              variant === present ? withFullPhewasStats(variant, selectedFullRow) : variant
-            ),
-          }
-        })
-      }
       if (selected && !alreadyPresent) {
         datasets = [
           ...datasets,
@@ -497,17 +474,46 @@ export const LocusPageDataContainer = ({
     }
 
     return datasets
-  }, [regionId, variantId, selectedAnalysesList, analysisId, analysesMetadata, queryStates, ancestryGroup, isLargeRegion, regionOverlay, selectedFullRow]);
+  }, [regionId, variantId, selectedAnalysesList, analysisId, analysesMetadata, queryStates, ancestryGroup, isLargeRegion, regionOverlay]);
 
+  // Only fetch the full PheWAS (~1.5 MB) when the primary queries have settled and
+  // the selected variant still has no p-value (non-significant pair or no row).
+  // Decided on the un-enriched datasets so filling the row does not disable it.
   const selectedVariantHasPvalue = Boolean(
     variantId &&
-      variantDatasets.some((dataset) => {
+      baseVariantDatasets.some((dataset) => {
         const present = findVariantById(dataset.data, variantId)
         return present != null && (present as any).pvalue != null
       })
   )
-  const selectedVariantAssociationLoading =
-    fullPhewas.status === 'loading' && !selectedVariantHasPvalue
+  const needsFullPhewasRow = Boolean(
+    variantId && analysisId && !anyPrimaryLoading() && !selectedVariantHasPvalue
+  )
+
+  // Shares the module cache / in-flight request / error with VariantPhewas. Non-blocking.
+  const fullPhewas = useFullVariantPhewas(variantId, ancestryGroup, sequencingType, {
+    enabled: needsFullPhewasRow,
+  })
+  const selectedFullRow = needsFullPhewasRow
+    ? findFullPhewasRow(fullPhewas.rows, analysisId)
+    : undefined
+
+  const variantDatasets = useMemo(() => {
+    if (!variantId || !selectedFullRow) return baseVariantDatasets
+    // Patch only entries for the selected variant that lack a p-value.
+    return baseVariantDatasets.map((dataset) => {
+      const present = findVariantById(dataset.data, variantId)
+      if (!present || (present as any).pvalue != null) return dataset
+      return {
+        ...dataset,
+        data: dataset.data.map((variant) =>
+          variant === present ? withFullPhewasStats(variant, selectedFullRow) : variant
+        ),
+      }
+    })
+  }, [baseVariantDatasets, variantId, selectedFullRow])
+
+  const selectedVariantAssociationLoading = needsFullPhewasRow && fullPhewas.status === 'loading'
 
   const geneModels = queryStates.geneModels?.data || []
 
