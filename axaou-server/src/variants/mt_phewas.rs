@@ -51,8 +51,7 @@ pub struct MtPhewasEntry {
     pub af_cases: Option<f64>,
     pub af_controls: Option<f64>,
     pub ac_allele2: Option<f64>,
-    // TODO(genohype adapter): type TBD by the genohype MT reader; Option<f64> for now.
-    pub hq_exp_ac: Option<f64>,
+    pub hq_exp_ac: Option<bool>,
     pub pvalue_het: Option<f64>,
     pub q: Option<f64>,
     pub is_spa: Option<bool>,
@@ -88,10 +87,9 @@ pub trait MtLookup: Send + Sync {
     async fn preload(&self, mt_path: &str) -> Result<(), AppError>;
 }
 
-/// Placeholder used until the genohype MatrixTable reader lands.
-///
-/// TODO(variant-phewas-full): replace with the genohype-backed adapter
-/// (`HailClient::query_variant_phewas` → `MtVariantRow`) and wire it in `main.rs`.
+/// Lookup that always reports the full PheWAS as unavailable (503). Useful to
+/// disable the feature or in tests; production uses [`GenohypeMtLookup`].
+#[allow(dead_code)]
 pub struct UnavailableMtLookup;
 
 impl UnavailableMtLookup {
@@ -119,6 +117,91 @@ impl MtLookup for UnavailableMtLookup {
 
     async fn preload(&self, _mt_path: &str) -> Result<(), AppError> {
         Err(Self::err())
+    }
+}
+
+/// genohype-backed [`MtLookup`] (`HailClient::query_variant_phewas`).
+///
+/// Uses its own `HailClient` rather than `AppState::hail_client`: that one is owned
+/// by value by `AppState`, and genohype keeps MatrixTables in a separate
+/// single-flight LRU from Hail Tables anyway, so a dedicated client costs nothing
+/// and keeps MT handles isolated from the slow-path table cache.
+pub struct GenohypeMtLookup {
+    client: genohype_core::genomic::HailClient,
+}
+
+impl GenohypeMtLookup {
+    pub fn new() -> Self {
+        Self {
+            // Locus-table capacity is unused here (MTs have their own cache).
+            client: genohype_core::genomic::HailClient::new(1),
+        }
+    }
+}
+
+impl Default for GenohypeMtLookup {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl From<genohype_core::genomic::PhewasEntry> for MtPhewasEntry {
+    fn from(e: genohype_core::genomic::PhewasEntry) -> Self {
+        Self {
+            phenoname: e.phenoname,
+            category: e.category,
+            hq_pheno: e.hq_pheno,
+            pvalue_raw: e.pvalue_raw,
+            beta: e.beta,
+            se: e.se,
+            n: e.n,
+            n_pops: e.n_pops,
+            af_allele2: e.af_allele2,
+            af_cases: e.af_cases,
+            af_controls: e.af_controls,
+            ac_allele2: e.ac_allele2,
+            hq_exp_ac: e.hq_exp_ac,
+            pvalue_het: e.pvalue_het,
+            q: e.q,
+            is_spa: e.is_spa,
+        }
+    }
+}
+
+impl From<genohype_core::genomic::VariantPhewas> for MtVariantRow {
+    fn from(v: genohype_core::genomic::VariantPhewas) -> Self {
+        Self {
+            contig: v.contig,
+            position: v.position,
+            ref_allele: v.ref_allele,
+            alt_allele: v.alt_allele,
+            n_cols: v.n_cols,
+            entries: v.entries.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[async_trait]
+impl MtLookup for GenohypeMtLookup {
+    /// Decode/IO failures map to `AppError::HailDecoder` (500); slow or not-yet-open
+    /// MTs are turned into 504/503 by the service's timeout.
+    async fn lookup(
+        &self,
+        mt_path: &str,
+        contig: &str,
+        pos: i32,
+        r: &str,
+        a: &str,
+    ) -> Result<Option<MtVariantRow>, AppError> {
+        Ok(self
+            .client
+            .query_variant_phewas(mt_path, contig, pos, r, a)
+            .await?
+            .map(Into::into))
+    }
+
+    async fn preload(&self, mt_path: &str) -> Result<(), AppError> {
+        Ok(self.client.open_matrix_table(mt_path).await?)
     }
 }
 
@@ -390,7 +473,7 @@ pub fn entry_to_row(
         neg_log10_p,
         n: entry.n,
         n_pops: entry.n_pops,
-        hq_exp_ac: finite(entry.hq_exp_ac),
+        hq_exp_ac: entry.hq_exp_ac,
         af_cases: finite(entry.af_cases),
         af_controls: finite(entry.af_controls),
         q: finite(entry.q),
@@ -1318,5 +1401,71 @@ mod tests {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(headers[header::CACHE_CONTROL], "no-store");
         assert!(headers.get(header::RETRY_AFTER).is_none());
+    }
+
+    // ---- live GCS (run: cargo test mt_live -- --ignored --nocapture) ----
+
+    fn live_service() -> Arc<MtPhewasService> {
+        Arc::new(MtPhewasService::new(
+            MtPhewasConfig::default(),
+            Arc::new(GenohypeMtLookup::new()),
+        ))
+    }
+
+    fn close(a: f64, b: f64, rel: f64) -> bool {
+        ((a - b) / b).abs() < rel
+    }
+
+    #[tokio::test]
+    #[ignore = "reads gs://aou_results; needs GCS credentials"]
+    async fn mt_live_meta_genome_chr11_1219991() {
+        let svc = live_service();
+        let t = std::time::Instant::now();
+        let full = svc
+            .full_phewas("chr11-1219991-G-T", AncestryGroup::Meta, SeqSelection::One(SeqType::Genome), false)
+            .await
+            .unwrap();
+        eprintln!("genome cold: {:.2}s, {} rows", t.elapsed().as_secs_f64(), full.rows.len());
+        assert_eq!(full.rows.len(), 3555);
+        assert_eq!(full.n_cols, Some(3600));
+        assert_eq!(full.source_tables, vec!["META_genome_variant.mt"]);
+        let get = |p: &str| full.rows.iter().find(|r| r.phenotype == p).unwrap_or_else(|| panic!("{p}"));
+        assert!(close(get("RE_481").pvalue, 1.5769e-47, 1e-3), "{}", get("RE_481").pvalue);
+        assert!(close(get("L01EX").pvalue, 7.1304e-10, 1e-3), "{}", get("L01EX").pvalue);
+        assert!(close(get("1740555").pvalue, (-0.5605f64).exp(), 1e-3), "{}", get("1740555").pvalue);
+        assert_eq!(full.rows.iter().filter(|r| !r.hq_pheno).count(), 5);
+        assert!(full.rows.iter().all(|r| r.sequencing_type == "genome" && r.ancestry == "meta"));
+        assert_eq!(full.rows[0].phenotype, "RE_481");
+
+        // `both`: genome-only variant → exome miss, no warning.
+        svc.clear_cache();
+        let t = std::time::Instant::now();
+        let both = svc
+            .full_phewas("chr11-1219991-G-T", AncestryGroup::Meta, SeqSelection::Both, false)
+            .await
+            .unwrap();
+        eprintln!("both (genome warm, exome cold): {:.2}s", t.elapsed().as_secs_f64());
+        assert_eq!(both.rows.len(), 3555);
+        assert_eq!(both.source_tables, vec!["META_genome_variant.mt"]);
+        assert!(both.warnings.is_empty(), "{:?}", both.warnings);
+
+        // Single-association MT fallback path (served from the cached full result).
+        let one = svc
+            .lookup_one("chr11-1219991-G-T", AncestryGroup::Meta, SeqSelection::Both, "1740555")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(close(one.pvalue, 0.571, 1e-2), "{}", one.pvalue);
+        let basic = one.to_basic();
+        assert_eq!(basic.phenotype, "1740555");
+        assert_eq!(basic.sequencing_type, "genome");
+
+        // Warm repeat via a fresh key (exome + genome handles already open).
+        svc.clear_cache();
+        let t = std::time::Instant::now();
+        svc.full_phewas("chr11-1219991-G-T", AncestryGroup::Meta, SeqSelection::Both, false)
+            .await
+            .unwrap();
+        eprintln!("both warm (cache cleared): {:.2}s", t.elapsed().as_secs_f64());
     }
 }

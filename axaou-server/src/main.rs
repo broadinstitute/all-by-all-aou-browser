@@ -295,7 +295,6 @@ async fn run_server(port: u16, assets_file: Option<PathBuf>) -> anyhow::Result<(
         .build();
 
     // Full variant PheWAS (MatrixTable point lookups) with its own response cache.
-    // TODO(variant-phewas-full): swap UnavailableMtLookup for the genohype MT adapter.
     let mt_cfg = variants::mt_phewas::MtPhewasConfig::from_env();
     info!(
         "Full PheWAS MTs: base={} preload={:?} timeout={:?} cache={}MB",
@@ -303,7 +302,7 @@ async fn run_server(port: u16, assets_file: Option<PathBuf>) -> anyhow::Result<(
     );
     let mt_phewas = Arc::new(variants::mt_phewas::MtPhewasService::new(
         mt_cfg,
-        Arc::new(variants::mt_phewas::UnavailableMtLookup),
+        Arc::new(variants::mt_phewas::GenohypeMtLookup::new()),
     ));
 
     // Create shared application state

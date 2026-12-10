@@ -78,7 +78,8 @@ pub struct VariantAssociationFullApi {
     pub neg_log10_p: f64,
     pub n: Option<i32>,
     pub n_pops: Option<i32>,
-    pub hq_exp_ac: Option<f64>,
+    /// `hq_exp_AC` flag from the MT (nullable boolean).
+    pub hq_exp_ac: Option<bool>,
     pub af_cases: Option<f64>,
     pub af_controls: Option<f64>,
     pub q: Option<f64>,
