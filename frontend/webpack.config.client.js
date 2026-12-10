@@ -2,6 +2,7 @@ const fs = require('fs')
 const path = require('path')
 
 const HtmlWebpackPlugin = require('html-webpack-plugin')
+const CopyWebpackPlugin = require('copy-webpack-plugin')
 const webpack = require('webpack')
 const simpleGit = require('simple-git')
 
@@ -141,9 +142,13 @@ const getWebpackConfig = async () => {
         AUTH0_CLIENT_ID: process.env.AUTH0_CLIENT_ID || '',
         CACHE_ENABLED: process.env.CACHE_ENABLED || 'true',
       }),
+      new CopyWebpackPlugin({
+        patterns: ['favicon.ico', 'favicon.svg', 'apple-touch-icon.png', 'icon-192.png', 'icon-512.png', 'site.webmanifest'].map(
+          (file) => ({ from: path.resolve(__dirname, 'src/client', file), to: file })
+        ),
+      }),
       new HtmlWebpackPlugin({
         template: path.resolve(__dirname, './src/client/index.html'),
-        favicon: './src/client/favicon.ico',
         meta: {
           description: {
             name: 'description',
