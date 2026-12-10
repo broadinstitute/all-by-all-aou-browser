@@ -26,5 +26,5 @@ test('a mounted Recoil 0.7 transaction resolves mode from atoms without reading 
   )
 
   readMode?.()
-  assert.equal(observedMode, 'sideBySide')
+  assert.equal(observedMode, 'focused')
 })

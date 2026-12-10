@@ -17,7 +17,7 @@ const experienceModeChecker = stringLiterals<ExperienceMode>({
 
 export const experienceModePreferenceAtom = atom<ExperienceMode>({
   key: 'experienceModePreference',
-  default: 'sideBySide',
+  default: 'focused',
   effects: [
     ({ setSelf, onSet }) => {
       if (typeof window !== 'undefined') {

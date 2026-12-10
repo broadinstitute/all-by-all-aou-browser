@@ -49,8 +49,8 @@ test('one-time mode migration distinguishes explicit, existing, fresh, and corru
   assert.equal(fresh.value('experienceMode'), JSON.stringify('focused'))
 
   const corrupt = makeStorage({ experienceMode: '{not valid json' })
-  assert.equal(loadInitialExperienceMode(corrupt), 'sideBySide')
-  assert.equal(corrupt.value('experienceMode'), JSON.stringify('sideBySide'))
+  assert.equal(loadInitialExperienceMode(corrupt), 'focused')
+  assert.equal(corrupt.value('experienceMode'), JSON.stringify('focused'))
 })
 
 test('presentation URL changes replace the current visit instead of pushing history', () => {
@@ -76,7 +76,7 @@ test('storage failures fall back safely and deliberate choices remain writable',
       throw new Error('storage denied')
     },
   }
-  assert.equal(loadInitialExperienceMode(deniedStorage), 'sideBySide')
+  assert.equal(loadInitialExperienceMode(deniedStorage), 'focused')
   assert.doesNotThrow(() => persistExperienceMode(deniedStorage, 'focused'))
 })
 

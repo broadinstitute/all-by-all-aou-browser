@@ -29,8 +29,8 @@ type ExperienceModeStorage = Pick<Storage, 'getItem' | 'setItem'>
  *
  * A valid explicit preference always wins. Profiles with evidence of having
  * used the pre-Focused browser retain Side by side, while genuinely fresh
- * profiles start Focused. A malformed value or unavailable storage falls back
- * to the old Side-by-side experience rather than surprising an existing user.
+ * profiles start Focused. A malformed value or unavailable storage also falls
+ * back to Focused.
  */
 export const loadInitialExperienceMode = (
   storage: ExperienceModeStorage
@@ -41,14 +41,14 @@ export const loadInitialExperienceMode = (
     if (savedMode) return savedMode
 
     const mode: ExperienceMode =
-      savedValue !== null || storage.getItem(EXISTING_PROFILE_STORAGE_KEY) !== null
+      savedValue === null && storage.getItem(EXISTING_PROFILE_STORAGE_KEY) !== null
         ? 'sideBySide'
         : 'focused'
 
     storage.setItem(EXPERIENCE_MODE_STORAGE_KEY, JSON.stringify(mode))
     return mode
   } catch (_error) {
-    return 'sideBySide'
+    return 'focused'
   }
 }
 
