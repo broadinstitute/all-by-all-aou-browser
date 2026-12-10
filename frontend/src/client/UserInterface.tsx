@@ -590,7 +590,7 @@ const ExperienceModeOption = styled.button<{ $active: boolean }>`
   background: ${({ $active }) => ($active ? '#262262' : 'transparent')};
   color: ${({ $active }) => ($active ? 'white' : 'var(--theme-text, #333)')};
   cursor: pointer;
-  font-family: GothamBook, sans-serif;
+  font-family: 'Montserrat', sans-serif;
   font-size: 12px;
   font-weight: 600;
   line-height: 1.15;
@@ -646,7 +646,7 @@ const LayoutOption = styled.button<{ $active: boolean }>`
   background: ${({ $active }) => ($active ? '#262262' : 'transparent')};
   color: ${({ $active }) => ($active ? 'white' : 'var(--theme-text-muted, #555)')};
   font-size: 12px;
-  font-family: GothamBook, sans-serif;
+  font-family: 'Montserrat', sans-serif;
   cursor: pointer;
   transition: all 0.15s ease;
   white-space: nowrap;
@@ -863,7 +863,7 @@ export const ScrollButtonContainer = styled.div`
   }
 
   button {
-    font-family: GothamBook;
+    font-family: 'Montserrat', sans-serif;
     color: ${(props) => props.theme.text};
     background-color: ${(props) => props.theme.surfaceAlt};
     border: none;

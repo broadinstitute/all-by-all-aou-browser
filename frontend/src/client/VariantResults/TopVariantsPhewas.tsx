@@ -49,7 +49,7 @@ const FilterButton = styled.button<{ $active: boolean; $color: string }>`
   gap: 4px;
   padding: 6px 12px;
   font-size: 12px;
-  font-family: GothamBook, sans-serif;
+  font-family: 'Montserrat', sans-serif;
   background-color: ${({ $active }) => ($active ? '#262262' : 'var(--theme-surface-alt, #f5f5f5)')};
   color: ${({ $active }) => ($active ? 'white' : 'var(--theme-text, #333)')};
   border: none;

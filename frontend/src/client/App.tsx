@@ -23,7 +23,6 @@ import PrivacyPolicy from './PrivacyPolicy'
 import Link from './Link'
 import PipelineDashboard from './Admin/PipelineDashboard'
 
-import './App.css'
 import LogoutButton from './Logout'
 import { configQuery } from './queryStates'
 import { pouchDbName } from './Query'
@@ -161,7 +160,7 @@ const AppStyles = styled.div`
 
   main {
     min-width: 0;
-    font-family: GothamBook;
+    font-family: 'Montserrat', sans-serif;
     grid-area: main;
     padding-right: 0;
     padding-left: 5px;

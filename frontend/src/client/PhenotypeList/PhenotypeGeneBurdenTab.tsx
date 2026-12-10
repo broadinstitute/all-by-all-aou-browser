@@ -41,7 +41,7 @@ const ToggleGroup = styled.div`
 const ToggleButton = styled.button<{ $active: boolean }>`
   padding: 8px 16px;
   font-size: 13px;
-  font-family: GothamBook, sans-serif;
+  font-family: 'Montserrat', sans-serif;
   background-color: ${({ $active }) => ($active ? '#262262' : 'var(--theme-surface-alt, #f5f5f5)')};
   color: ${({ $active }) => ($active ? 'white' : 'var(--theme-text, #333)')};
   border: 1px solid ${({ $active }) => ($active ? '#262262' : 'var(--theme-border, #ddd)')};
@@ -75,7 +75,7 @@ const GeneSearchInput = styled.input`
   width: 180px;
   padding: 5px 8px;
   font-size: 12px;
-  font-family: GothamBook, sans-serif;
+  font-family: 'Montserrat', sans-serif;
   color: var(--theme-text, #333);
   background: var(--theme-surface, #fff);
   border: 1px solid var(--theme-border, #ccc);

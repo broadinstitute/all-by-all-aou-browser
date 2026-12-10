@@ -52,7 +52,7 @@ const TabContainer = styled.div`
 const Tab = styled.button<{ $active: boolean }>`
   padding: 12px 24px;
   font-size: 14px;
-  font-family: GothamBook, sans-serif;
+  font-family: 'Montserrat', sans-serif;
   background-color: ${({ $active }) => ($active ? '#262262' : 'transparent')};
   color: ${({ $active }) => ($active ? 'white' : 'var(--theme-text, #262262)')};
   border: none;
@@ -76,7 +76,7 @@ const PlotViewToggle = styled.div`
 const PlotViewButton = styled.button<{ $active: boolean }>`
   padding: 6px 14px;
   font-size: 12px;
-  font-family: GothamBook, sans-serif;
+  font-family: 'Montserrat', sans-serif;
   background-color: ${({ $active }) => ($active ? '#262262' : 'var(--theme-surface-alt, #f5f5f5)')};
   color: ${({ $active }) => ($active ? 'white' : 'var(--theme-text, #333)')};
   border: 1px solid ${({ $active }) => ($active ? '#262262' : 'var(--theme-border, #ddd)')};

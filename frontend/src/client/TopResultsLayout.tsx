@@ -30,7 +30,7 @@ const TabContainer = styled.div`
 const Tab = styled.button<{ $active: boolean }>`
   padding: 12px 24px;
   font-size: 14px;
-  font-family: GothamBook, sans-serif;
+  font-family: 'Montserrat', sans-serif;
   background-color: ${({ $active }) => ($active ? '#262262' : 'transparent')};
   color: ${({ $active }) => ($active ? 'white' : 'var(--theme-text, #262262)')};
   border: none;

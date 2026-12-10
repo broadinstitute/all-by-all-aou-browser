@@ -43,7 +43,7 @@ const HeadingContainer = styled.div`
     padding-top: 0;
     padding-bottom: 0;
     margin-bottom: 20px;
-    font-family: GothamBook;
+    font-family: 'Montserrat', sans-serif;
     font-size: 36.8px !important;
     letter-spacing: 2px;
     text-align: center;
