@@ -5,6 +5,8 @@ export type AppReturnOrigin =
   | 'gene-results'
   | 'variant-results'
   | 'locus-results'
+  | 'gene-details'
+  | 'region-details'
   | 'top-results'
   | 'app-results'
 
@@ -17,6 +19,17 @@ export type AppHistoryState = {
 export const getAppReturnOrigin = (
   state: NavigationState
 ): AppReturnOrigin => {
+  const detailsAreVisible =
+    state.activeSurface === 'details' ||
+    (state.activeSurface == null && state.resultLayout === 'detail')
+
+  // resultIndex describes the Results surface and can remain "pheno-info"
+  // while the user is actually viewing a gene or region in Details.
+  if (detailsAreVisible) {
+    if (state.regionId && !state.variantId) return 'region-details'
+    if (state.geneId && !state.variantId) return 'gene-details'
+  }
+
   switch (state.resultIndex) {
     case 'pheno-info':
     case 'gene-manhattan':
@@ -45,6 +58,8 @@ const labelForOrigin = (origin: AppReturnOrigin): string => {
   if (origin === 'gene-results') return 'Back to gene results'
   if (origin === 'variant-results') return 'Back to variant results'
   if (origin === 'locus-results') return 'Back to locus results'
+  if (origin === 'gene-details') return 'Back to gene'
+  if (origin === 'region-details') return 'Back to region'
   return 'Back to results'
 }
 
