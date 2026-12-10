@@ -11,6 +11,17 @@ export const VARIANT_ASSOCIATION_INCLUSION_PVALUE = 5e-8
 export const VARIANT_ASSOCIATION_EMPTY_MESSAGE =
   'No variant associations were found with p < 5 × 10⁻⁸.'
 
+/** Inline status shown while the full (all phenotypes) variant PheWAS loads. */
+export const FULL_PHEWAS_LOADING_MESSAGE = 'Loading all phenotypes…'
+export const FULL_PHEWAS_UNAVAILABLE_MESSAGE =
+  'Full results unavailable; showing significant hits only.'
+export const FULL_PHEWAS_TIMEOUT_MESSAGE = 'Full results timed out; showing significant hits only.'
+/** v1 scope: the full variant PheWAS is served only for the META ancestry group. */
+export const FULL_PHEWAS_META_ONLY_MESSAGE = 'Full results available for META only'
+export const FULL_PHEWAS_ASSOCIATION_LOADING_MESSAGE = 'Loading association…'
+/** Marker copy for phenotypes flagged hq_pheno=false in the full results. */
+export const LOW_QUALITY_PHENOTYPE_LABEL = 'Low-quality phenotype (failed QC); interpret with caution'
+
 /** Collapse Variant PheWAS only when the unfiltered API result itself is empty. */
 export const shouldRenderVariantPhewas = (unfilteredAssociationCount: number): boolean =>
   unfilteredAssociationCount > 0
