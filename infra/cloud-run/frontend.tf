@@ -3,6 +3,7 @@ resource "google_cloud_run_v2_service" "frontend" {
   name     = "axaou-app-${var.env}"
   location = var.region
   project  = var.project_id
+  ingress  = var.frontend_ingress
 
   template {
     service_account = google_service_account.frontend_sa.email

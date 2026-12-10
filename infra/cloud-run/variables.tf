@@ -45,3 +45,10 @@ variable "clickhouse_url_override" {
   type        = string
   default     = ""
 }
+
+# Set to "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER" in prod so the frontend's
+# run.app URL can't be used to bypass the LB's Cloud Armor rate limits.
+variable "frontend_ingress" {
+  type    = string
+  default = "INGRESS_TRAFFIC_ALL"
+}
