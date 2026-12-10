@@ -25,7 +25,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -92,6 +92,7 @@ pub trait MtLookup: Send + Sync {
 #[allow(dead_code)]
 pub struct UnavailableMtLookup;
 
+#[allow(dead_code)]
 impl UnavailableMtLookup {
     fn err() -> AppError {
         AppError::Unavailable {
@@ -553,8 +554,17 @@ pub struct MtPhewasService {
     cfg: MtPhewasConfig,
     lookup: Arc<dyn MtLookup>,
     cache: moka::future::Cache<String, Arc<FullPhewas>>,
-    /// MT paths that have been opened successfully (preloaded or looked up).
-    ready: Mutex<HashSet<String>>,
+    /// Per-MT open tracking, used to tell "still loading" (503) from "slow" (504).
+    open_state: Arc<Mutex<HashMap<String, OpenState>>>,
+}
+
+/// Whether an open attempt for an MT path has finished.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenState {
+    /// A preload/open is in flight.
+    Loading,
+    /// An open attempt finished (success or failure).
+    Settled,
 }
 
 impl MtPhewasService {
@@ -568,7 +578,7 @@ impl MtPhewasService {
             cfg,
             lookup,
             cache,
-            ready: Mutex::new(HashSet::new()),
+            open_state: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -581,14 +591,37 @@ impl MtPhewasService {
         self.cache.invalidate_all();
     }
 
-    fn mark_ready(&self, path: &str) {
-        if let Ok(mut r) = self.ready.lock() {
-            r.insert(path.to_string());
-        }
+    fn set_state(&self, path: &str, state: OpenState) {
+        let mut m = self.open_state.lock().unwrap_or_else(|e| e.into_inner());
+        m.insert(path.to_string(), state);
     }
 
-    fn is_ready(&self, path: &str) -> bool {
-        self.ready.lock().map(|r| r.contains(path)).unwrap_or(false)
+    fn is_settled(&self, path: &str) -> bool {
+        let m = self.open_state.lock().unwrap_or_else(|e| e.into_inner());
+        m.get(path) == Some(&OpenState::Settled)
+    }
+
+    /// First use of a path that was never preloaded: mark it `Loading` and track the
+    /// open in the background (`preload` joins genohype's single-flight open), so a
+    /// timed-out lookup can later tell whether the open itself has finished.
+    fn track_open_if_new(&self, path: &str) {
+        {
+            let mut m = self.open_state.lock().unwrap_or_else(|e| e.into_inner());
+            if m.contains_key(path) {
+                return;
+            }
+            m.insert(path.to_string(), OpenState::Loading);
+        }
+        let lookup = Arc::clone(&self.lookup);
+        let state = Arc::clone(&self.open_state);
+        let path = path.to_string();
+        tokio::spawn(async move {
+            if let Err(e) = lookup.preload(&path).await {
+                tracing::warn!("MT open failed for {}: {}", path, e);
+            }
+            let mut m = state.lock().unwrap_or_else(|e| e.into_inner());
+            m.insert(path, OpenState::Settled);
+        });
     }
 
     /// Preload the configured MTs concurrently. Intended for `tokio::spawn` at startup;
@@ -599,9 +632,13 @@ impl MtPhewasService {
             async move {
                 let path = svc.cfg.mt_path(anc, seq);
                 let start = std::time::Instant::now();
-                match svc.lookup.preload(&path).await {
+                svc.set_state(&path, OpenState::Loading);
+                let res = svc.lookup.preload(&path).await;
+                // Failed preloads also settle: later timeouts are then 504, not an
+                // endless 503 "still loading" (genohype retries the open on demand).
+                svc.set_state(&path, OpenState::Settled);
+                match res {
                     Ok(()) => {
-                        svc.mark_ready(&path);
                         tracing::info!(
                             "Preloaded MT {} in {:.2}s",
                             path,
@@ -655,13 +692,19 @@ impl MtPhewasService {
 
     /// Look up one MT with the configured timeout.
     ///
-    /// Timeout → 504, or 503 + `Retry-After: 2` if the MT has never opened
-    /// successfully (metadata still loading).
+    /// Timeout → 503 + `Retry-After: 2` while the MT's open/preload is still in
+    /// progress (or was never attempted), 504 once an open attempt has finished
+    /// (success or failure).
+    ///
+    /// Note: `tokio::time::timeout` only stops waiting; it does not cancel the
+    /// underlying `spawn_blocking` read in genohype. That is acceptable: the work is
+    /// bounded by genohype's single-flight MT open and its caches.
     async fn lookup_mt(
         &self,
         path: &str,
         key: &VariantKey,
     ) -> Result<Option<MtVariantRow>, AppError> {
+        self.track_open_if_new(path);
         let fut = self.lookup.lookup(
             path,
             &key.contig,
@@ -670,12 +713,11 @@ impl MtPhewasService {
             &key.alt_allele,
         );
         match tokio::time::timeout(self.cfg.lookup_timeout, fut).await {
-            Ok(Ok(row)) => {
-                self.mark_ready(path);
-                Ok(row)
+            Ok(res) => {
+                self.set_state(path, OpenState::Settled);
+                res
             }
-            Ok(Err(e)) => Err(e),
-            Err(_) if !self.is_ready(path) => Err(AppError::Unavailable {
+            Err(_) if !self.is_settled(path) => Err(AppError::Unavailable {
                 message: format!(
                     "{} is still loading; retry shortly",
                     path.rsplit('/').next().unwrap_or(path)
@@ -869,6 +911,7 @@ mod tests {
     use axum::http::Request;
     use axum::routing::get;
     use axum::Router;
+    use std::collections::HashSet;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::RwLock;
     use tower::ServiceExt;
@@ -1093,6 +1136,8 @@ mod tests {
         rows: HashMap<String, MtVariantRow>,
         fail: HashSet<String>,
         sleep: Option<Duration>,
+        preload_sleep: Option<Duration>,
+        preload_fail: bool,
         calls: AtomicUsize,
         paths: Mutex<Vec<String>>,
     }
@@ -1120,6 +1165,12 @@ mod tests {
         }
 
         async fn preload(&self, _mt_path: &str) -> Result<(), AppError> {
+            if let Some(d) = self.preload_sleep {
+                tokio::time::sleep(d).await;
+            }
+            if self.preload_fail {
+                return Err(AppError::DataTransformError("preload boom".to_string()));
+            }
             Ok(())
         }
     }
@@ -1263,6 +1314,68 @@ mod tests {
         assert_eq!(fake.calls.load(Ordering::SeqCst), 0);
     }
 
+    const SLOW_GENOME: &str = "chr11-1219991-G-T";
+
+    async fn timeout_err(svc: &MtPhewasService) -> AppError {
+        svc.full_phewas(SLOW_GENOME, AncestryGroup::Meta, SeqSelection::One(SeqType::Genome), false)
+            .await
+            .unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn timeout_is_504_after_failed_preload() {
+        let fake = FakeLookup {
+            sleep: Some(Duration::from_millis(500)),
+            preload_fail: true,
+            ..fake_both()
+        };
+        let svc = service(fake, Duration::from_millis(20));
+        svc.clone().preload_all().await;
+        // Repeatedly: a failed preload must not cause a permanent 503.
+        for _ in 0..2 {
+            assert!(matches!(timeout_err(&svc).await, AppError::Timeout(_)));
+        }
+    }
+
+    #[tokio::test]
+    async fn timeout_is_503_while_preload_in_progress() {
+        let fake = FakeLookup {
+            sleep: Some(Duration::from_millis(500)),
+            preload_sleep: Some(Duration::from_millis(300)),
+            ..fake_both()
+        };
+        let svc = service(fake, Duration::from_millis(20));
+        let preload = tokio::spawn(Arc::clone(&svc).preload_all());
+        tokio::task::yield_now().await;
+        assert!(matches!(
+            timeout_err(&svc).await,
+            AppError::Unavailable { retry_after_secs: Some(2), .. }
+        ));
+        preload.await.unwrap();
+        assert!(matches!(timeout_err(&svc).await, AppError::Timeout(_)));
+    }
+
+    #[tokio::test]
+    async fn timeout_is_504_once_on_demand_open_finished() {
+        // Never preloaded, open finishes quickly but the read is slow → 504.
+        let fake = FakeLookup {
+            sleep: Some(Duration::from_millis(500)),
+            ..fake_both()
+        };
+        let svc = service(fake, Duration::from_millis(50));
+        assert!(matches!(timeout_err(&svc).await, AppError::Timeout(_)));
+    }
+
+    #[tokio::test]
+    async fn lookup_error_settles_open_state() {
+        let mut fake = fake_both();
+        fake.fail.insert("META_genome_variant.mt".to_string());
+        fake.preload_sleep = Some(Duration::from_secs(5));
+        let svc = service(fake, Duration::from_secs(1));
+        assert!(timeout_err(&svc).await.to_string().contains("boom"));
+        assert!(svc.is_settled(&svc.cfg.mt_path(AncestryGroup::Meta, SeqType::Genome)));
+    }
+
     // ---- HTTP handler (first oneshot test in the repo) ----
 
     fn test_state(mt: Arc<MtPhewasService>) -> Arc<AppState> {
@@ -1366,7 +1479,7 @@ mod tests {
             ..fake_both()
         };
         let svc = service(fake, Duration::from_millis(20));
-        svc.clone().preload_all().await; // marks META genome/exome ready
+        svc.clone().preload_all().await; // settles META genome/exome
         let (status, headers, _) = call(
             app(svc),
             "/api/variants/associations/phewas/chr11-1219991-G-T/full?sequencing_type=genome",
@@ -1378,8 +1491,11 @@ mod tests {
 
     #[tokio::test]
     async fn handler_timeout_503_while_loading() {
+        // Never attempted before: the first request starts the open, which is
+        // still in flight when the lookup times out.
         let fake = FakeLookup {
             sleep: Some(Duration::from_millis(500)),
+            preload_sleep: Some(Duration::from_secs(5)),
             ..fake_both()
         };
         let svc = service(fake, Duration::from_millis(20));
