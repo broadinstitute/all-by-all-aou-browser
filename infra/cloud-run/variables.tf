@@ -46,9 +46,24 @@ variable "clickhouse_url_override" {
   default     = ""
 }
 
-# Set to "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER" in prod so the frontend's
-# run.app URL can't be used to bypass the LB's Cloud Armor rate limits.
-variable "frontend_ingress" {
+# When true, the services are reachable only through the load balancer, so
+# Cloud Armor rate limits can't be bypassed via the run.app URLs:
+#   - frontend accepts only LB traffic
+#   - backend accepts only internal traffic; the frontend reaches it through
+#     the VPC (requires Private Google Access on the large-vm-network subnet)
+variable "lb_only" {
+  type    = bool
+  default = false
+}
+
+# Full image refs (e.g. ".../axaou-frontend:abc1234"). When empty, the
+# current :latest digest is used.
+variable "frontend_image_ref" {
   type    = string
-  default = "INGRESS_TRAFFIC_ALL"
+  default = ""
+}
+
+variable "backend_image_ref" {
+  type    = string
+  default = ""
 }

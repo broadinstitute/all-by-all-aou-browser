@@ -3,6 +3,7 @@ resource "google_cloud_run_v2_service" "backend" {
   name     = "axaou-backend-${var.env}"
   location = var.region
   project  = var.project_id
+  ingress  = var.lb_only ? "INGRESS_TRAFFIC_INTERNAL_ONLY" : "INGRESS_TRAFFIC_ALL"
 
   template {
     service_account = data.google_service_account.backend_sa.email

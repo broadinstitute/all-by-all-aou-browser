@@ -52,6 +52,9 @@ if [ ! -f "${TFVARS_FILE}" ]; then
     fi
 fi
 GIT_SHA=$(git rev-parse --short HEAD 2>/dev/null || echo "unknown")
+if [ -n "$(git status --porcelain -- frontend 2>/dev/null)" ]; then
+    echo "Warning: frontend/ has uncommitted changes; the image tagged ${GIT_SHA} will include them." >&2
+fi
 REGISTRY="${REGION}-docker.pkg.dev/${PROJECT_ID}/axaou"
 
 # Extract data version from phenotype-data.toml output_dir
@@ -201,8 +204,29 @@ echo ""
 echo ">>> Deploying to Cloud Run with Terraform..."
 cd infra/cloud-run
 
+# Pin images to explicit refs: dev and prod share the :latest tags, so a
+# :latest digest may not be what this deploy built (or what prod runs).
+FRONTEND_IMAGE_REF="${REGISTRY}/axaou-frontend:${GIT_SHA}"
+if [ "$FRONTEND_ONLY" = true ]; then
+    # Keep whatever backend image is currently live.
+    BACKEND_IMAGE_REF=$(gcloud run services describe "axaou-backend-${ENV}" \
+        --project="${PROJECT_ID}" --region="${REGION}" \
+        --format='value(spec.template.spec.containers[0].image)')
+    if [ -z "${BACKEND_IMAGE_REF}" ]; then
+        echo "Error: could not read the live backend image for axaou-backend-${ENV}" >&2
+        exit 1
+    fi
+else
+    BACKEND_IMAGE_REF="${REGISTRY}/axaou-backend:${GIT_SHA}"
+fi
+echo ">>> Frontend image: ${FRONTEND_IMAGE_REF}"
+echo ">>> Backend image:  ${BACKEND_IMAGE_REF}"
+
 echo ">>> Running Terraform plan..."
-terraform plan -var-file="${TFVARS_FILE}" -out=plan.tfplan
+terraform plan -var-file="${TFVARS_FILE}" \
+    -var="frontend_image_ref=${FRONTEND_IMAGE_REF}" \
+    -var="backend_image_ref=${BACKEND_IMAGE_REF}" \
+    -out=plan.tfplan
 
 echo ">>> Applying Terraform plan..."
 terraform apply plan.tfplan

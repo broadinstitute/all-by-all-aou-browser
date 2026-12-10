@@ -8,9 +8,9 @@ output "backend_url" {
   value       = google_cloud_run_v2_service.backend.uri
 }
 
-output "clickhouse_internal_ip" {
-  description = "Internal IP of the ClickHouse VM"
-  value       = local.clickhouse_internal_ip
+output "clickhouse_url" {
+  description = "ClickHouse URL used by the backend"
+  value       = local.clickhouse_url
 }
 
 output "registry_path" {

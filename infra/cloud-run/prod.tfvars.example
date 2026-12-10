@@ -3,3 +3,9 @@
 env           = "prod"
 min_instances = 1
 max_instances = 5
+
+# ClickHouse pool internal IP (the axaou-clickhouse-1 VM no longer exists)
+clickhouse_url_override = "http://10.128.0.47:8123"
+
+# Only reachable through the LB (Cloud Armor); see variables.tf
+lb_only = true

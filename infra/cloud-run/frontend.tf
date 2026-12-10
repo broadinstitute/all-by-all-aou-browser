@@ -3,7 +3,7 @@ resource "google_cloud_run_v2_service" "frontend" {
   name     = "axaou-app-${var.env}"
   location = var.region
   project  = var.project_id
-  ingress  = var.frontend_ingress
+  ingress  = var.lb_only ? "INGRESS_TRAFFIC_INTERNAL_LOAD_BALANCER" : "INGRESS_TRAFFIC_ALL"
 
   template {
     service_account = google_service_account.frontend_sa.email
@@ -19,7 +19,8 @@ resource "google_cloud_run_v2_service" "frontend" {
         network    = data.google_compute_network.vpc_network.name
         subnetwork = data.google_compute_network.vpc_network.name
       }
-      egress = "PRIVATE_RANGES_ONLY"
+      # ALL_TRAFFIC when lb_only, so calls to the internal-only backend go through the VPC
+      egress = var.lb_only ? "ALL_TRAFFIC" : "PRIVATE_RANGES_ONLY"
     }
 
     containers {
