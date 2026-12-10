@@ -13,7 +13,8 @@ use crate::clickhouse::models::{
 };
 use crate::clickhouse::xpos::{compute_xpos, parse_interval_to_xpos, parse_variant_id};
 use crate::error::AppError;
-use crate::models::{VariantAnnotationApi, VariantAssociationApi};
+use crate::models::{AncestryGroup, VariantAnnotationApi, VariantAssociationApi};
+use crate::variants::params::{parse_ancestry, ClickhouseVariantFilter, SeqSelection};
 use crate::response::{LookupResult, QueryTimer};
 use axum::{
     extract::{Path, Query, State},
@@ -510,39 +511,134 @@ pub struct AssociationQuery {
     pub query_mode: Option<String>,
 }
 
+/// Query parameters for the single-variant association endpoint
+#[derive(Debug, Deserialize)]
+pub struct VariantAssociationQuery {
+    /// Analysis ID / phenotype (required)
+    pub analysis_id: String,
+
+    /// Ancestry group filter (`afr|amr|eas|eur|mid|sas|meta`). Absent = any ancestry.
+    #[serde(default)]
+    pub ancestry_group: Option<String>,
+
+    /// Sequencing type filter (`exome(s)|genome(s)`; `both|exomes_and_genomes` = any).
+    /// Absent = any sequencing type.
+    #[serde(default)]
+    pub sequencing_type: Option<String>,
+
+    /// Query mode (fast/slow) - accepted but currently ignored
+    #[serde(default)]
+    #[allow(dead_code)]
+    pub query_mode: Option<String>,
+
+    /// What to do when ClickHouse has no row (variant not significant):
+    /// `mt` (default) = read the full-PheWAS MatrixTable; `none` = return empty.
+    #[serde(default)]
+    pub fallback: Option<String>,
+}
+
 /// GET /api/variants/associations/variant/:variant_id
 ///
 /// Returns association stats for a specific variant in a specific phenotype.
-/// Only returns data if the variant is in the significant_variants table.
+/// Served from `significant_variants` when present (`storage_source: "clickhouse"`).
+/// Otherwise, with `fallback=mt` (default), the row is read from the variant-major
+/// MatrixTable (`storage_source: "hail_mt"`; beta/se/af may be `null`). The MT fallback
+/// is best-effort: unsupported ancestries (v1: META only) or MT errors yield the
+/// previous empty result.
 pub async fn get_association_by_variant(
     State(state): State<Arc<AppState>>,
     Path(variant_id): Path<String>,
-    Query(params): Query<AssociationQuery>,
+    Query(params): Query<VariantAssociationQuery>,
 ) -> Result<Json<LookupResult<VariantAssociationApi>>, AppError> {
     let timer = QueryTimer::start();
     let (xpos, ref_allele, alt_allele) = parse_variant_id(&variant_id)?;
+    let filter = ClickhouseVariantFilter::from_params(
+        params.ancestry_group.as_deref(),
+        params.sequencing_type.as_deref(),
+    )?;
+    let use_mt_fallback = match params
+        .fallback
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        None | Some("") | Some("mt") => true,
+        Some("none") => false,
+        Some(other) => {
+            return Err(AppError::BadRequest(format!(
+                "Invalid fallback '{}'. Expected mt or none",
+                other
+            )))
+        }
+    };
 
-    let query = r#"
+    let query = format!(
+        r#"
         SELECT phenotype, ancestry, sequencing_type, xpos, contig, position,
                ref, alt, pvalue, beta, se, af
         FROM significant_variants
-        WHERE phenotype = ? AND xpos = ? AND ref = ? AND alt = ?
+        WHERE phenotype = ? AND xpos = ? AND ref = ? AND alt = ?{}
         LIMIT 1
-    "#;
+    "#,
+        filter.sql()
+    );
 
-    let row = state
+    let q = state
         .clickhouse
-        .query(query)
+        .query(&query)
         .bind(&params.analysis_id)
         .bind(xpos)
         .bind(&ref_allele)
-        .bind(&alt_allele)
+        .bind(&alt_allele);
+    let row = filter
+        .bind(q)
         .fetch_optional::<SignificantVariantRow>()
         .await
         .map_err(|e| AppError::DataTransformError(format!("ClickHouse query error: {}", e)))?;
 
-    let api_rows: Vec<VariantAssociationApi> = row.into_iter().map(|r| r.to_api()).collect();
-    Ok(Json(LookupResult::new(api_rows, timer.elapsed())))
+    if let Some(row) = row {
+        return Ok(Json(LookupResult::new(vec![row.to_api()], timer.elapsed())));
+    }
+
+    if use_mt_fallback {
+        // Absent ancestry → meta; absent sequencing type → both (min p), mirroring the
+        // unfiltered ClickHouse lookup.
+        let ancestry = match params.ancestry_group.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(a) => parse_ancestry(a)?,
+            None => AncestryGroup::Meta,
+        };
+        let seq = match params.sequencing_type.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(s) => SeqSelection::parse(s)?,
+            None => SeqSelection::Both,
+        };
+        if state.mt_phewas.config().is_enabled(ancestry) {
+            match state
+                .mt_phewas
+                .lookup_one(&variant_id, ancestry, seq, &params.analysis_id)
+                .await
+            {
+                Ok(found) => {
+                    let data: Vec<VariantAssociationApi> =
+                        found.iter().map(|r| r.to_basic()).collect();
+                    return Ok(Json(LookupResult::with_source(
+                        data,
+                        timer.elapsed(),
+                        "hail_mt",
+                    )));
+                }
+                Err(e) => {
+                    tracing::warn!(
+                        "MT fallback failed for {} / {}: {}",
+                        variant_id,
+                        params.analysis_id,
+                        e
+                    );
+                }
+            }
+        }
+    }
+
+    Ok(Json(LookupResult::new(Vec::new(), timer.elapsed())))
 }
 
 /// GET /api/variants/associations/interval/:interval

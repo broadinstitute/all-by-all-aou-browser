@@ -190,6 +190,7 @@ pub async fn clear_cache(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<serde_json::Value>, AppError> {
     state.api_cache.invalidate_all();
+    state.mt_phewas.clear_cache();
     Ok(Json(serde_json::json!({
         "status": "success",
         "message": "API cache cleared successfully"

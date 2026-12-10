@@ -4,5 +4,6 @@
 
 pub mod annotations;
 pub mod associations;
+pub mod mt_phewas;
 pub mod params;
 pub mod phewas;

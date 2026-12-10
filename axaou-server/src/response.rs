@@ -26,6 +26,18 @@ pub struct LookupResult<T> {
     pub storage_source: String,
     /// Query execution time in seconds
     pub time: f64,
+    /// Number of phenotypes tested (full PheWAS only; omitted elsewhere)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_tested: Option<usize>,
+    /// Number of columns in the source MatrixTable (full PheWAS only)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub n_cols: Option<usize>,
+    /// Source tables that contributed rows (full PheWAS only)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_tables: Option<Vec<String>>,
+    /// Non-fatal problems, e.g. one of two sources failed (full PheWAS only)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warnings: Option<Vec<String>>,
 }
 
 impl<T> LookupResult<T> {
@@ -40,6 +52,10 @@ impl<T> LookupResult<T> {
             data,
             storage_source: "clickhouse".to_string(),
             time,
+            total_tested: None,
+            n_cols: None,
+            source_tables: None,
+            warnings: None,
         }
     }
 
@@ -56,6 +72,10 @@ impl<T> LookupResult<T> {
             data,
             storage_source: source.to_string(),
             time,
+            total_tested: None,
+            n_cols: None,
+            source_tables: None,
+            warnings: None,
         }
     }
 }
@@ -92,6 +112,16 @@ mod tests {
         assert_eq!(result.data, vec![1, 2, 3]);
         assert_eq!(result.storage_source, "clickhouse");
         assert!((result.time - 0.123).abs() < 0.001);
+    }
+
+    #[test]
+    fn test_lookup_result_serializes_without_optional_fields() {
+        let result = LookupResult::with_source(vec![1], 0.5, "clickhouse");
+        let json = serde_json::to_string(&result).unwrap();
+        assert_eq!(
+            json,
+            r#"{"data":[1],"count":1,"storage_source":"clickhouse","time":0.5}"#
+        );
     }
 
     #[test]

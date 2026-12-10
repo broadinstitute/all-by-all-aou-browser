@@ -68,3 +68,7 @@ genohype-mcp = { git = "https://github.com/broadinstitute/genohype.git", rev = "
 rmcp = { version = "1.7", features = ["server", "transport-io"] }
 schemars = "1"
 async-trait = "0.1"
+
+[dev-dependencies]
+# Already in the lock via axum; used for Router::oneshot in handler tests
+tower = { version = "0.5", features = ["util"] }

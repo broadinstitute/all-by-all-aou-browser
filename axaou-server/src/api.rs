@@ -31,6 +31,8 @@ pub struct AppState {
     pub api_cache: moka::future::Cache<String, Vec<u8>>,
     /// Current data version string extracted from config
     pub data_version: Option<String>,
+    /// Full variant PheWAS from the variant-major Hail MatrixTables
+    pub mt_phewas: Arc<crate::variants::mt_phewas::MtPhewasService>,
 }
 
 /// Query parameters for the /api/analyses endpoint

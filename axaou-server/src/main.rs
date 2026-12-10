@@ -294,6 +294,18 @@ async fn run_server(port: u16, assets_file: Option<PathBuf>) -> anyhow::Result<(
         })
         .build();
 
+    // Full variant PheWAS (MatrixTable point lookups) with its own response cache.
+    // TODO(variant-phewas-full): swap UnavailableMtLookup for the genohype MT adapter.
+    let mt_cfg = variants::mt_phewas::MtPhewasConfig::from_env();
+    info!(
+        "Full PheWAS MTs: base={} preload={:?} timeout={:?} cache={}MB",
+        mt_cfg.results_base, mt_cfg.preload, mt_cfg.lookup_timeout, mt_cfg.cache_mb
+    );
+    let mt_phewas = Arc::new(variants::mt_phewas::MtPhewasService::new(
+        mt_cfg,
+        Arc::new(variants::mt_phewas::UnavailableMtLookup),
+    ));
+
     // Create shared application state
     let state = Arc::new(AppState {
         metadata: Arc::clone(&metadata),
@@ -303,6 +315,7 @@ async fn run_server(port: u16, assets_file: Option<PathBuf>) -> anyhow::Result<(
         hail_client,
         api_cache,
         data_version,
+        mt_phewas: Arc::clone(&mt_phewas),
     });
 
     // Build the router with /api prefix to match proxy behavior
@@ -426,6 +439,10 @@ async fn run_server(port: u16, assets_file: Option<PathBuf>) -> anyhow::Result<(
                     get(variants::phewas::get_phewas_by_variant),
                 )
                 .route(
+                    "/variants/associations/phewas/:variant_id/full",
+                    get(variants::mt_phewas::get_phewas_full_by_variant),
+                )
+                .route(
                     "/variants/associations/phewas/interval/:interval",
                     get(variants::phewas::get_phewas_by_interval),
                 )
@@ -502,6 +519,9 @@ async fn run_server(port: u16, assets_file: Option<PathBuf>) -> anyhow::Result<(
             app
         }
     };
+
+    // Preload full-PheWAS MT metadata in the background (health stays instant)
+    tokio::spawn(Arc::clone(&state.mt_phewas).preload_all());
 
     // Warm the cache in the background for the heaviest queries
     tokio::spawn(warm_cache(state));

@@ -55,6 +55,58 @@ pub struct VariantAssociationApi {
     pub sequencing_type: String,
 }
 
+/// One phenotype row of the full variant PheWAS (`/phewas/:variant_id/full`).
+///
+/// Carries the same fields as [`VariantAssociationApi`] plus MatrixTable extras.
+/// Unlike the ClickHouse rows, `beta`, `se` and `af` may be `null` on the wire
+/// (missing in the source MT); `pvalue` and `neg_log10_p` are always numbers.
+/// `pvalue` can be `0.0` when `exp(ln p)` underflows; `neg_log10_p` stays exact.
+#[derive(Debug, Clone, Serialize)]
+pub struct VariantAssociationFullApi {
+    pub variant_id: String,
+    pub locus: Locus,
+    #[serde(rename = "ref")]
+    pub ref_allele: String,
+    pub alt: String,
+    pub pvalue: f64,
+    pub beta: Option<f64>,
+    pub se: Option<f64>,
+    pub af: Option<f64>,
+    pub phenotype: String,
+    pub ancestry: String,
+    pub sequencing_type: String,
+    pub neg_log10_p: f64,
+    pub n: Option<i32>,
+    pub n_pops: Option<i32>,
+    pub hq_exp_ac: Option<f64>,
+    pub af_cases: Option<f64>,
+    pub af_controls: Option<f64>,
+    pub q: Option<f64>,
+    pub pvalue_het: Option<f64>,
+    /// `false` for phenotypes failing QC (kept, but flagged for the UI).
+    pub hq_pheno: bool,
+}
+
+impl VariantAssociationFullApi {
+    /// Project onto the ClickHouse-shaped row. Missing beta/se/af become NaN,
+    /// which serde_json writes as `null`.
+    pub fn to_basic(&self) -> VariantAssociationApi {
+        VariantAssociationApi {
+            variant_id: self.variant_id.clone(),
+            locus: self.locus.clone(),
+            ref_allele: self.ref_allele.clone(),
+            alt: self.alt.clone(),
+            pvalue: self.pvalue,
+            beta: self.beta.unwrap_or(f64::NAN),
+            se: self.se.unwrap_or(f64::NAN),
+            af: self.af.unwrap_or(f64::NAN),
+            phenotype: self.phenotype.clone(),
+            ancestry: self.ancestry.clone(),
+            sequencing_type: self.sequencing_type.clone(),
+        }
+    }
+}
+
 /// Variant annotation data for API responses.
 ///
 /// Includes nested locus and computed variant_id.
