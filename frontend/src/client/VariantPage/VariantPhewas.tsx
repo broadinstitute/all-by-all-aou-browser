@@ -6,14 +6,27 @@ import { useQuery } from '@axaou/ui'
 import React from 'react'
 import { withSize } from 'react-sizeme'
 import { useRecoilState, useRecoilValue, useSetRecoilState } from 'recoil'
-import styled from 'styled-components'
+import styled, { keyframes } from 'styled-components'
 import { getPhenotypeColumns } from '../PhenotypeList/PhenotypeTable'
 import { modifyCategoryColor } from '../PhenotypeList/phenotypeUtils'
 import Phewas from '../PhenotypeList/Phewas'
 import {
+  FULL_PHEWAS_LOADING_MESSAGE,
+  FULL_PHEWAS_META_ONLY_MESSAGE,
+  FULL_PHEWAS_TIMEOUT_MESSAGE,
+  FULL_PHEWAS_UNAVAILABLE_MESSAGE,
   shouldRenderVariantPhewas,
   VARIANT_ASSOCIATION_EMPTY_MESSAGE,
 } from '../PhenotypeList/phewasDisplay'
+import {
+  buildFastPhewasUrl,
+  formatVariantPhewasCount,
+  isLowQualityPhenotype,
+  joinVariantPhewasWithMetadata,
+  mergeVariantPhewasRows,
+  VariantPhewasApiRow,
+} from '../PhenotypeList/variantPhewasMerge'
+import { useFullVariantPhewas } from './useFullVariantPhewas'
 import { getVariantPhewasLayoutMode } from '../PhenotypeList/phewasLayout'
 import { axaouDevUrl, cacheEnabled, pouchDbName } from '../Query'
 import {
@@ -36,7 +49,8 @@ import {
   DocumentTitle,
   HalfPage,
   Spinner,
-  StatusMessage
+  StatusMessage,
+  TinySpinner,
 } from '../UserInterface'
 import { addVariantIdsToList, annotateWorstConsequence, genericMerge } from '../utils'
 import { getConsequenceColor } from '../VariantList/variantTableColumns'
@@ -76,6 +90,90 @@ const EmptyAssociationsCallout = styled.p`
   font-size: 14px;
   line-height: 1.4;
 `
+
+/** Small, muted inline status for the full (all phenotypes) results stage. */
+const FullPhewasNote = styled.span`
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  margin-left: 8px;
+  color: ${(props) => props.theme.textMuted};
+  font-size: 13px;
+  font-weight: normal;
+
+  &:empty {
+    display: none;
+  }
+`
+
+const RetryButton = styled.button`
+  padding: 0;
+  border: none;
+  background: none;
+  color: var(--theme-primary, #262262);
+  cursor: pointer;
+  font-size: inherit;
+  text-decoration: underline;
+
+  &:focus-visible {
+    outline: 2px solid var(--theme-primary, #262262);
+    outline-offset: 2px;
+  }
+`
+
+const phewasFadeIn = keyframes`
+  from { opacity: 0.35; }
+  to { opacity: 1; }
+`
+
+/** Fade only the plot area (not the table) in when the full rows arrive. */
+const PhewasStageContainer = styled.div`
+  width: 100%;
+
+  &[data-phewas-stage='full'] [data-phewas-plot] {
+    animation: ${phewasFadeIn} 300ms ease-out;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    &[data-phewas-stage='full'] [data-phewas-plot] {
+      animation: none;
+    }
+  }
+`
+
+type FullPhewasStage = 'unsupported' | 'partial-loading' | 'partial-error' | 'full'
+
+const isSignificantRow = (d: { isSignificant?: boolean }) => Boolean(d.isSignificant)
+const lowQualityPointNote = (d: { hq_pheno?: boolean }) =>
+  isLowQualityPhenotype(d) ? 'Low-quality phenotype (QC)' : null
+
+const FullPhewasStatus = ({
+  stage,
+  isTimeout,
+  onRetry,
+}: {
+  stage: FullPhewasStage
+  isTimeout: boolean
+  onRetry: () => void
+}) => (
+  <FullPhewasNote role="status" aria-live="polite" data-full-phewas-stage={stage}>
+    {stage === 'partial-loading' && (
+      <TinySpinner as="span" style={{ marginLeft: 0 }}>
+        {FULL_PHEWAS_LOADING_MESSAGE}
+      </TinySpinner>
+    )}
+    {stage === 'partial-error' && (
+      <>
+        <span>{isTimeout ? FULL_PHEWAS_TIMEOUT_MESSAGE : FULL_PHEWAS_UNAVAILABLE_MESSAGE}</span>
+        <RetryButton type="button" onClick={onRetry}>
+          Retry
+        </RetryButton>
+      </>
+    )}
+    {stage === 'unsupported' && <span>{FULL_PHEWAS_META_ONLY_MESSAGE}</span>}
+  </FullPhewasNote>
+)
 
 const VariantInfoWrapper = styled.div`
   width: 100%;
@@ -335,7 +433,8 @@ const ConnectedVariantPhewas = ({
     dbName: pouchDbName,
     queries: [
       {
-        url: `${axaouDevUrl}/variants/associations/phewas/${variantId}`,
+        // Significant-only (fast) rows, filtered server-side to the active ancestry/sequencing type
+        url: buildFastPhewasUrl(axaouDevUrl, variantId, ancestryGroup, sequencingType),
         name: 'variantAssociations',
       },
       {
@@ -348,6 +447,38 @@ const ConnectedVariantPhewas = ({
     deps: [variantId, ancestryGroup, sequencingType],
     cacheEnabled,
   })
+
+  // Stage 2: every tested phenotype (slow Hail path). Separate from useQuery so it
+  // never blocks the significant rows; keyed per request so rows never cross variants.
+  const fullPhewas = useFullVariantPhewas(variantId, ancestryGroup, sequencingType)
+  const fullStage: FullPhewasStage = !fullPhewas.supported
+    ? 'unsupported'
+    : fullPhewas.status === 'success'
+      ? 'full'
+      : fullPhewas.status === 'error'
+        ? 'partial-error'
+        : 'partial-loading'
+
+  const fastRows = queryStates.variantAssociations?.data
+  const metadataRows = queryStates.analysesMetadata?.data
+  const fullRows = fullPhewas.rows
+  const phewasRows = React.useMemo(() => {
+    if (!fastRows || !metadataRows) return null
+    const merged = mergeVariantPhewasRows(
+      fastRows as unknown as VariantPhewasApiRow[],
+      fullRows
+    )
+    // Only plottable rows (finite p) are listed, so counts match what is shown.
+    const rows = joinVariantPhewasWithMetadata(merged.rows, metadataRows).filter(
+      (row) => typeof row.pvalue === 'number' && !Number.isNaN(row.pvalue)
+    )
+    return {
+      rows,
+      significantCount: rows.filter((row) => row.isSignificant).length,
+      testedCount: rows.length,
+      hasFull: merged.hasFull,
+    }
+  }, [fastRows, metadataRows, fullRows])
 
   if (anyLoading()) {
     return (
@@ -413,9 +544,6 @@ const ConnectedVariantPhewas = ({
   const rawAnnotation = queryStates.variantAnnotations?.data;
   const annotationArray = Array.isArray(rawAnnotation) ? rawAnnotation : (rawAnnotation ? [rawAnnotation] : []);
   const variantAnnotationsWithId = addVariantIdsToList(annotationArray);
-  const associationsWithId = addVariantIdsToList(queryStates.variantAssociations?.data ?? []);
-
-  console.log(queryStates)
 
   let variantData = variantAnnotationsWithId[0]
 
@@ -423,29 +551,7 @@ const ConnectedVariantPhewas = ({
 
   variantData = annotateWorstConsequence(variantData)
 
-  const uniquePhenotypes = variantAssociations.data
-    .map((variantAssociation) => {
-      // Backend maps phenotype to 'phenotype', fall back to 'analysis_id' just in case
-      const assocAnalysisId = (variantAssociation as any).phenotype || variantAssociation.analysis_id;
-      const analysisMeta = analysesMetadata.data!.find(
-        (analysis) => analysis.analysis_id === assocAnalysisId
-      )
-
-      if (analysisMeta) {
-        return {
-          ...variantAssociation,
-          ...analysisMeta,
-          analysis_id: analysisMeta.analysis_id,
-          phenocode: analysisMeta.analysis_id,
-          BETA: variantAssociation.beta,
-          pvalue: variantAssociation.pvalue,
-        }
-      }
-      return null
-    })
-    .filter((item: any): item is any => item !== null)
-
-  console.log(uniquePhenotypes)
+  const uniquePhenotypes = phewasRows ? phewasRows.rows : []
 
   const categoriesPrepared = categories.data.map(modifyCategoryColor)
 
@@ -500,11 +606,25 @@ const ConnectedVariantPhewas = ({
     setHoveredVariant(variantId)
   }
 
-  const hasUnfilteredAssociations = shouldRenderVariantPhewas(variantAssociations.data.length)
+  const hasUnfilteredAssociations = shouldRenderVariantPhewas(uniquePhenotypes.length)
+  const isFullStage = fullStage === 'full'
+  const countText = formatVariantPhewasCount({
+    // Before the full rows arrive every listed row is a significant (fast) hit.
+    significantCount: isFullStage ? phewasRows?.significantCount ?? 0 : uniquePhenotypes.length,
+    testedCount: uniquePhenotypes.length,
+    hasFull: isFullStage,
+  })
+  const fullPhewasStatus = (
+    <FullPhewasStatus
+      stage={fullStage}
+      isTimeout={fullPhewas.isTimeout}
+      onRetry={fullPhewas.retry}
+    />
+  )
   const associationCount = (
     <>
-      {uniquePhenotypes && uniquePhenotypes.length} single variant associations with{' '}
-      <strong>{variantData.variant_id}</strong>
+      {countText} with <strong>{variantData.variant_id}</strong>
+      {fullPhewasStatus}
     </>
   )
 
@@ -537,23 +657,29 @@ const ConnectedVariantPhewas = ({
           </h3>
         )}
         {hasUnfilteredAssociations ? (
-          <Phewas
-            uniquePhenotypes={uniquePhenotypes}
-            categories={categoriesPrepared}
-            burdenSet={burdenSet}
-            setBurdenSet={setBurdenSet}
-            availableAncestries={[]}
-            columns={phenotypesInVariantColumns}
-            onPointClick={onPointClick}
-            onHoverAnalysis={onHoverAnalysis}
-            exportFileName={`variant-phewas-exomes_${variantId}`}
-            phewasType="variant"
-            layoutMode={getVariantPhewasLayoutMode(layout)}
-            size={size}
-          />
+          <PhewasStageContainer data-phewas-stage={fullStage}>
+            <Phewas
+              uniquePhenotypes={uniquePhenotypes}
+              categories={categoriesPrepared}
+              burdenSet={burdenSet}
+              setBurdenSet={setBurdenSet}
+              availableAncestries={[]}
+              columns={phenotypesInVariantColumns}
+              onPointClick={onPointClick}
+              onHoverAnalysis={onHoverAnalysis}
+              exportFileName={`variant-phewas-exomes_${variantId}`}
+              phewasType="variant"
+              layoutMode={getVariantPhewasLayoutMode(layout)}
+              size={size}
+              emphasizePoint={isFullStage ? isSignificantRow : undefined}
+              lowQualityPoint={isLowQualityPhenotype}
+              pointNote={lowQualityPointNote}
+            />
+          </PhewasStageContainer>
         ) : (
           <EmptyAssociationsCallout role="status">
             {VARIANT_ASSOCIATION_EMPTY_MESSAGE}
+            {!isFullStage && fullPhewasStatus}
           </EmptyAssociationsCallout>
         )}
       </VariantAssociationsSection>

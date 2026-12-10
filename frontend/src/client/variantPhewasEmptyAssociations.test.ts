@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 
 import {
+  FULL_PHEWAS_LOADING_MESSAGE,
   getPhewasEmptyStateMessage,
   shouldRenderVariantPhewas,
   VARIANT_ASSOCIATION_EMPTY_MESSAGE,
@@ -24,12 +25,23 @@ test('true zero unfiltered variant associations collapse the PheWAS surface', ()
   assert.equal(shouldRenderVariantPhewas(0), false)
   assert.match(
     variantPhewasSource,
-    /hasUnfilteredAssociations \? \(\s*<Phewas[\s\S]*?\) : \(\s*<EmptyAssociationsCallout role="status">/
+    /hasUnfilteredAssociations \? \(\s*<PhewasStageContainer data-phewas-stage=\{fullStage\}>\s*<Phewas[\s\S]*?\) : \(\s*<EmptyAssociationsCallout role="status">/
+  )
+  // The gate counts merged (significant + full) rows, not only the fast API rows.
+  assert.match(variantPhewasSource, /shouldRenderVariantPhewas\(uniquePhenotypes\.length\)/)
+  assert.match(variantPhewasSource, /const uniquePhenotypes = phewasRows \? phewasRows\.rows : \[\]/)
+})
+
+test('zero significant rows keep the callout and append the full-results status while loading', () => {
+  assert.match(
+    variantPhewasSource,
+    /<EmptyAssociationsCallout role="status">\s*\{VARIANT_ASSOCIATION_EMPTY_MESSAGE\}\s*\{!isFullStage && fullPhewasStatus\}/
   )
   assert.match(
     variantPhewasSource,
-    /shouldRenderVariantPhewas\(variantAssociations\.data\.length\)/
+    /stage === 'partial-loading' && \([\s\S]*?<TinySpinner[\s\S]*?\{FULL_PHEWAS_LOADING_MESSAGE\}/
   )
+  assert.equal(FULL_PHEWAS_LOADING_MESSAGE, 'Loading all phenotypes…')
 })
 
 test('filtered-to-zero remains distinct and tells the user filters hid API rows', () => {
