@@ -18,6 +18,7 @@ import {
   MafAnnotationSignificance,
   burdenTestSignificanceAtom,
   BurdenTestSignificanceMap,
+  sequencingTypeAtom,
 } from '../sharedState'
 import { renderCountText } from '../PhenotypeList/Utils'
 
@@ -48,6 +49,35 @@ import {
   GenomicContext,
   parseVariantLocus,
 } from './genomicContext'
+import { findFullPhewasRow } from '../PhenotypeList/variantPhewasMerge'
+import { FullVariantPhewasRow, useFullVariantPhewas } from '../VariantPage/useFullVariantPhewas'
+
+/**
+ * Fill association stats for the selected variant from its full PheWAS row when
+ * the locus/gene queries did not return them (non-significant pairs).
+ */
+const withFullPhewasStats = (
+  variant: VariantJoined,
+  fullRow: FullVariantPhewasRow | undefined
+): VariantJoined => {
+  if (!fullRow || (variant as any).pvalue != null) return variant
+  const logp =
+    typeof fullRow.neg_log10_p === 'number'
+      ? fullRow.neg_log10_p
+      : fullRow.pvalue > 0
+        ? -Math.log10(fullRow.pvalue)
+        : undefined
+  return {
+    ...variant,
+    pvalue: fullRow.pvalue,
+    beta: fullRow.beta ?? null,
+    BETA: fullRow.beta ?? null,
+    se: fullRow.se ?? null,
+    af: fullRow.af ?? null,
+    logp,
+    ...(fullRow.sequencing_type ? { sequencing_type: fullRow.sequencing_type } : {}),
+  } as unknown as VariantJoined
+}
 
 /**
  * Convert regionId format from "19-32216732-34497056" to "19:32216732-34497056"
@@ -213,6 +243,15 @@ export const LocusPageDataContainer = ({
   const analysisId = useRecoilValue(analysisIdAtom)
   const regionId = context.kind === 'locus' ? context.regionId : null
   const geneIdOrName = context.kind === 'gene' ? context.geneId : null
+  const fullPhewasAncestry = useRecoilValue(ancestryGroupAtom)
+  const sequencingType = useRecoilValue(sequencingTypeAtom)
+
+  // Shares the module cache / in-flight request with VariantPhewas. Non-blocking:
+  // only used to fill the selected variant's p/beta/se/af below.
+  const fullPhewas = useFullVariantPhewas(variantId, fullPhewasAncestry, sequencingType, {
+    enabled: Boolean(variantId && analysisId),
+  })
+  const selectedFullRow = findFullPhewasRow(fullPhewas.rows, analysisId)
 
   if (!analysisId) {
     return null
@@ -426,9 +465,24 @@ export const LocusPageDataContainer = ({
         }
       }
 
+      if (selected) selected = withFullPhewasStats(selected, selectedFullRow)
+
       const alreadyPresent = datasets.some((dataset) =>
         Boolean(findVariantById(dataset.data, variantId))
       )
+      if (alreadyPresent && selectedFullRow) {
+        // Patch the existing entry only when it lacks a p-value.
+        datasets = datasets.map((dataset) => {
+          const present = findVariantById(dataset.data, variantId)
+          if (!present || (present as any).pvalue != null) return dataset
+          return {
+            ...dataset,
+            data: dataset.data.map((variant) =>
+              variant === present ? withFullPhewasStats(variant, selectedFullRow) : variant
+            ),
+          }
+        })
+      }
       if (selected && !alreadyPresent) {
         datasets = [
           ...datasets,
@@ -443,7 +497,17 @@ export const LocusPageDataContainer = ({
     }
 
     return datasets
-  }, [regionId, variantId, selectedAnalysesList, analysisId, analysesMetadata, queryStates, ancestryGroup, isLargeRegion, regionOverlay]);
+  }, [regionId, variantId, selectedAnalysesList, analysisId, analysesMetadata, queryStates, ancestryGroup, isLargeRegion, regionOverlay, selectedFullRow]);
+
+  const selectedVariantHasPvalue = Boolean(
+    variantId &&
+      variantDatasets.some((dataset) => {
+        const present = findVariantById(dataset.data, variantId)
+        return present != null && (present as any).pvalue != null
+      })
+  )
+  const selectedVariantAssociationLoading =
+    fullPhewas.status === 'loading' && !selectedVariantHasPvalue
 
   const geneModels = queryStates.geneModels?.data || []
 
@@ -662,6 +726,7 @@ export const LocusPageDataContainer = ({
         isLargeRegion={isLargeRegion}
         embedded={embedded}
         context={context}
+        selectedVariantAssociationLoading={selectedVariantAssociationLoading}
       />
     </>
   )

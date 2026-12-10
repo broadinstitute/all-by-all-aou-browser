@@ -13,6 +13,7 @@ import {
 import { useAppNavigation } from '../hooks/useAppNavigation'
 import { geneMacColumnMode, hasGeneEffectEstimate } from '../geneAssociationSemantics'
 import { TinySpinner } from '../UserInterface'
+import { FULL_PHEWAS_ASSOCIATION_LOADING_MESSAGE } from '../PhenotypeList/phewasDisplay'
 import {
   gwasCatalogOptionsAtom,
   membershipFiltersAtom,
@@ -389,6 +390,8 @@ type LocusPageLayoutProps = {
   context: GenomicContext
   /** Flow within a parent document instead of owning a full-height scroller. */
   embedded?: boolean
+  /** Full variant PheWAS still loading the selected variant's association stats. */
+  selectedVariantAssociationLoading?: boolean
 }
 
 // Main Component
@@ -404,6 +407,7 @@ const LocusPageLayoutComponent: React.FC<LocusPageLayoutProps> = ({
   isLargeRegion,
   context,
   embedded = false,
+  selectedVariantAssociationLoading = false,
 }) => {
   const [membershipFilters, setMembershipFilters] = useRecoilState(membershipFiltersAtom)
   const variantDetails = useRecoilValue(multiAnalysisVariantDetailsAtom)
@@ -811,6 +815,11 @@ const LocusPageLayoutComponent: React.FC<LocusPageLayoutProps> = ({
                 <>Selected variant <strong>{variantId}</strong></>
               ) : (
                 <>Selected variant table data unavailable for <strong>{variantId}</strong></>
+              )}
+              {selectedVariantAssociationLoading && (
+                <TinySpinner as="span" data-selected-variant-association-loading>
+                  {FULL_PHEWAS_ASSOCIATION_LOADING_MESSAGE}
+                </TinySpinner>
               )}
             </div>
           )}
