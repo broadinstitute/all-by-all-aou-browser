@@ -609,6 +609,13 @@ async fn warm_cache(state: Arc<AppState>) {
         Err(e) => tracing::warn!("Cache warm failed (genes_summary): {}", e),
     }
 
+    // 2b. Gene symbols for search autocomplete (slow GROUP BY; the frontend
+    // search box blocks first render on it)
+    match genes::routes::load_all_symbols_json(&state).await {
+        Ok(bytes) => info!("Cache warm: gene_symbols ({} bytes)", bytes.len()),
+        Err(e) => tracing::warn!("Cache warm failed (gene_symbols): {}", e),
+    }
+
     // 3. Top gene burden — warm the 3 annotation types for meta ancestry
     for annotation in &["pLoF", "missenseLC", "synonymous"] {
         let timer = QueryTimer::start();

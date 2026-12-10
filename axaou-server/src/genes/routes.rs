@@ -209,13 +209,16 @@ pub struct GeneSymbolRow {
     pub gene_id: String,
 }
 
-/// GET /api/genes/all-symbols
-///
-/// Returns distinct gene symbols with their IDs for autocomplete functionality.
-/// Results are ordered alphabetically by gene symbol.
-pub async fn get_all_symbols(
-    State(state): State<Arc<AppState>>,
-) -> Result<Json<Vec<GeneSymbolRow>>, AppError> {
+/// `api_cache` key for the serialized `/genes/all-symbols` response.
+pub fn all_symbols_cache_key(state: &AppState) -> String {
+    let dv = state.data_version.as_deref().unwrap_or("none");
+    format!("gene_symbols_all_{}", dv)
+}
+
+/// Run the all-symbols query (a full GROUP BY over `gene_associations`, ~5-6 s)
+/// and store the serialized JSON array in `api_cache`. Shared by the handler and
+/// startup cache warming.
+pub async fn load_all_symbols_json(state: &AppState) -> Result<Vec<u8>, AppError> {
     let query = r#"
         SELECT gene_symbol, any(gene_id) as gene_id
         FROM gene_associations
@@ -231,7 +234,33 @@ pub async fn get_all_symbols(
         .await
         .map_err(|e| AppError::DataTransformError(format!("ClickHouse query error: {}", e)))?;
 
-    Ok(Json(rows))
+    let json_bytes =
+        serde_json::to_vec(&rows).map_err(|e| AppError::DataTransformError(e.to_string()))?;
+    state
+        .api_cache
+        .insert(all_symbols_cache_key(state), json_bytes.clone())
+        .await;
+    Ok(json_bytes)
+}
+
+/// GET /api/genes/all-symbols
+///
+/// Returns distinct gene symbols with their IDs for autocomplete functionality.
+/// Results are ordered alphabetically by gene symbol. The response (a bare JSON
+/// array) is cached in `api_cache` and warmed at startup.
+pub async fn get_all_symbols(
+    State(state): State<Arc<AppState>>,
+) -> Result<axum::response::Response, AppError> {
+    let json_bytes = match state.api_cache.get(&all_symbols_cache_key(&state)).await {
+        Some(cached_bytes) => cached_bytes,
+        None => load_all_symbols_json(&state).await?,
+    };
+
+    Ok(axum::response::Response::builder()
+        .status(axum::http::StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .body(axum::body::Body::from(json_bytes))
+        .unwrap())
 }
 
 /// Query parameters for specific gene associations via query string
