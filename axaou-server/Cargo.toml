@@ -46,7 +46,7 @@ chrono = { version = "0.4", features = ["serde"] }
 
 # Hail data access. Keep both genohype crates pinned to the same published
 # workspace revision so Docker/Cloud Build does not depend on sibling checkouts.
-genohype-core = { git = "https://github.com/broadinstitute/genohype.git", rev = "3b901ea564fdb463e307f95232b6479cc166c349", features = ["genomic"] }
+genohype-core = { git = "https://github.com/broadinstitute/genohype.git", rev = "8e56ae9fd8a4117d1dc781b477f4fa04e9c86da4", features = ["genomic"] }
 
 # 2D rasterization for server-rendered locus plots
 tiny-skia = "0.11"
@@ -64,7 +64,7 @@ uuid = { version = "1", features = ["v4"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 
 # MCP server (same published genohype workspace revision as genohype-core)
-genohype-mcp = { git = "https://github.com/broadinstitute/genohype.git", rev = "3b901ea564fdb463e307f95232b6479cc166c349" }
+genohype-mcp = { git = "https://github.com/broadinstitute/genohype.git", rev = "8e56ae9fd8a4117d1dc781b477f4fa04e9c86da4" }
 rmcp = { version = "1.7", features = ["server", "transport-io"] }
 schemars = "1"
 async-trait = "0.1"
